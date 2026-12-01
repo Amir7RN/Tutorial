@@ -193,6 +193,10 @@ class SectionSummary(Page):
         from . import LESSON_CLASSES
         lookup={c.NUM:c for c in LESSON_CLASSES}
         self.summary_movies=[]
+        if self.SECTION == 'C-Space & Rigid Motion':
+            self._rigid_motion_summary(lookup)
+            self.finish()
+            return
         for heading,text,num,key in RECAPS[self.SECTION]:
             card=Card(heading)
             card.add(body(text))
@@ -206,15 +210,35 @@ class SectionSummary(Page):
             link.linkActivated.connect(self.navigate_requested.emit)
             card.add(link)
             self.add(card)
-        if self.SECTION == 'C-Space & Rigid Motion':
-            from ..widgets.rigid_arm_lab import RigidArmLab
-            self.arm_capstone = RigidArmLab(capstone=True)
-            self.add(self.arm_capstone)
         if self.SECTION == 'Kinematics':
             from .kin_summary import CARDS
             for make in CARDS:
                 self.add(make())
         self.finish()
+
+    def _rigid_motion_summary(self, lookup):
+        """Pages 115-123 recap as one animated step lab (the same kind of lab that
+        opens each page), the revisit links, then every page again on the 3D arm."""
+        from ..widgets.step_lab import StepLab
+        from ..widgets.rigid_arm_lab import RigidArmLab, first_page_number
+        first = first_page_number()
+        self.recap_lab = StepLab('cspace_summary.html', 'one worked checkpoint per step, animated',
+                                 height=900, prefix='Summary lab · ', fragment=f'first={first}')
+        self.add(self.recap_lab)
+        links = []
+        for heading, _text, num, _key in RECAPS[self.SECTION]:
+            cls = lookup[num]
+            links.append(f'<a style="color:{theme.CYAN}" href="{cls.__name__}">{escape(heading)} → '
+                         f'revisit {num} · {escape(cls.TITLE)}</a>')
+        card = Card('revisit the page behind each checkpoint')
+        nav = body('<br>'.join(links))
+        nav.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        nav.setOpenExternalLinks(False)
+        nav.linkActivated.connect(self.navigate_requested.emit)
+        card.add(nav)
+        self.add(card)
+        self.arm_capstone = RigidArmLab(capstone=True)
+        self.add(self.arm_capstone)
 
 
 def with_summaries(classes):

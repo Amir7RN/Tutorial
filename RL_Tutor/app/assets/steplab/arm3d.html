@@ -1,0 +1,428 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Human-style arm in 3D</title>
+<link rel="stylesheet" href="steplab.css">
+<style>.view{min-height:470px;cursor:grab}</style>
+<script src="three.min.js"></script><script src="mr.js"></script><script src="steplab.js"></script>
+</head><body>
+<script>
+/* One human-style arm carries pages 115-123 (C-Space & Rigid Motion).
+   #lesson=k shows the steps of one page; #lesson=all walks through every page.
+   #first=N is the number of the first page, so labels follow the sidebar.
+   Model (same as app/widgets/rigid_arm_lab.py arm_pose): shoulder at (0, 0, 1) m,
+   upper arm 0.8 m, forearm 0.65 m; q = (shoulder yaw, shoulder elevation,
+   elbow flexion, wrist roll). A teaching arm, not human anatomy. */
+const f = SL.f, E = SL.eq, D = Math.PI / 180, L1 = .8, L2 = .65, SH = [0, 0, 1], G0 = 9.81;
+const HS = {}; location.hash.slice(1).split('&').forEach(kv => { const [k, v] = kv.split('='); if (k) HS[k] = v === undefined ? '1' : decodeURIComponent(v); });
+const FIRST = +(HS.first || 115), ALL = HS.lesson === 'all', ONE = ALL ? 0 : Math.max(0, Math.min(8, +(HS.lesson || 0)));
+const SKIN = '#e2ae88', SLEEVE = '#4d74ad', SHIRT = '#3b5d92', GOLD = '#e5c07b';
+const JC = ['--d', '--e', '--b', '--f'], JN = ['shoulder yaw', 'shoulder elevation', 'elbow flexion', 'wrist roll'];
+const S = { tab: false, mode: 2, ph: 0, trail: [] };
+
+/* ---------- kinematics ---------- */
+const rz = a => MR.expRot([0, 0, 1], a), ry = a => MR.expRot([0, 1, 0], a), rx = a => MR.expRot([1, 0, 0], a);
+function pose(q, tab) {
+  let [yaw, el, eb, roll] = q;
+  if (tab) el = -Math.atan2(L2 * Math.sin(eb), L1 + L2 * Math.cos(eb));
+  const up = MR.mul(rz(yaw), ry(-el)), fo = MR.mul(up, ry(-eb));
+  const elbow = MR.add(SH, MR.mv(up, [L1, 0, 0])), hand = MR.add(elbow, MR.mv(fo, [L2, 0, 0])), R = MR.mul(fo, rx(roll));
+  const ax = [[0, 0, 1], MR.mv(rz(yaw), [0, -1, 0]), MR.mv(up, [0, -1, 0]), MR.mv(fo, [1, 0, 0])];
+  return { q: [yaw, el, eb, roll], up, fo, elbow, hand, R, ax, at: [SH, SH, elbow, hand], T: MR.makeT(R, hand) };
+}
+const st = () => { const v = SL.v; return { q: [v.yaw * D, v.el * D, v.eb * D, v.roll * D], prog: v.prog / 100, m: v.mass / 100 }; };
+const pt = (T, v) => MR.add(MR.pof(T), MR.mv(MR.Rof(T), v));
+const wrap = a => ((a + 180) % 360 + 360) % 360 - 180;
+const spatial = (T, mode, prog) => {            // same twist as rigid_arm_lab.spatial_example
+  const V = mode === 1 ? [0, 0, 0, 0, 0, .35] : [0, 0, 1, 0, 0, mode === 2 ? .18 : 0];
+  return { V, moved: MR.mul(MR.expTwist(V, prog * 2 * Math.PI / 3), T) };
+};
+const jointScrews = P => P.ax.map((w, i) => [...w, ...MR.scl(MR.cross(w, P.at[i]), -1)]);
+const vec = (v, d = 2) => SL.vs(v, d);
+
+/* ---------- drawing the person ---------- */
+function limb(sc, a, b, r0, r1, c, o) {
+  const A = sc.V(a), B = sc.V(b), L = A.distanceTo(B); if (L < 1e-6) return;
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(r1, r0, L, 24), sc.mat(c, o));
+  m.position.copy(A.clone().add(B).multiplyScalar(.5)); m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), B.clone().sub(A).normalize());
+  sc.dyn.add(m);
+}
+function ring(sc, p, axis, r, c, o = {}) {
+  const m = new THREE.Mesh(new THREE.TorusGeometry(r, o.tube || .011, 10, 56), sc.mat(c, o));
+  m.position.copy(sc.V(p)); m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), sc.V(axis).normalize()); sc.dyn.add(m);
+  const u = MR.unit(Math.abs(axis[2]) < .9 ? MR.cross(axis, [0, 0, 1]) : MR.cross(axis, [1, 0, 0]));
+  sc.arrow(MR.add(p, MR.scl(u, r)), MR.scl(MR.cross(axis, u), .1), c, 1, .05);   // + direction of the joint
+}
+function wire(sc, geo, center, c, op = .14) {
+  const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: sc.col(c), wireframe: true, transparent: true, opacity: op }));
+  m.position.copy(sc.V(center)); sc.dyn.add(m); return m;
+}
+function person(sc) {
+  const I = MR.eye(3);
+  sc.box(MR.makeT(I, [0, .25, .18]), [.34, .5, .36], '--grey', { opacity: .3 });            // stool
+  sc.box(MR.makeT(I, [0, .25, .66]), [.26, .48, .6], SHIRT);                                  // torso
+  sc.ellipsoid(MR.makeT(I, [0, .25, .96]), [.14, .3, .09], SHIRT);                             // shoulder line
+  sc.cyl([0, .25, 1.02], [0, .25, 1.11], .05, SKIN);                                          // neck
+  sc.ellipsoid(MR.makeT(I, [0, .25, 1.23]), [.11, .1, .13], SKIN);                             // head
+  sc.sphere([.1, .25, 1.24], .022, SKIN); sc.sphere([.085, .21, 1.27], .012, '--ink'); sc.sphere([.085, .29, 1.27], .012, '--ink');
+  limb(sc, [0, .5, .98], [.02, .53, .58], .068, .055, SLEEVE); limb(sc, [.02, .53, .58], [.06, .54, .26], .05, .038, SKIN);
+}
+function handMesh(sc, T0, op = {}, skin = SKIN) {
+  const k = 1.45, T = MR.mul(T0, [[k, 0, 0, 0], [0, k, 0, 0], [0, 0, k, 0], [0, 0, 0, 1]]);   // hand drawn 1.45x
+  sc.box(MR.mul(T0, MR.makeT(MR.eye(3), [.08 * k, 0, 0])), [.13 * k, .11 * k, .036 * k], skin, op);           // palm
+  sc.box(MR.mul(T0, MR.makeT(MR.eye(3), [.08 * k, 0, .02 * k])), [.08 * k, .07 * k, .008], '--a', op);         // back-of-hand patch: shows roll
+  for (const y of [-.042, -.014, .014, .042]) {
+    const a = pt(T, [.145, y, 0]), b = pt(T, [.2, y, -.012]), c = pt(T, [.232, y, -.042]);
+    sc.cyl(a, b, .011 * k, skin, op); sc.cyl(b, c, .0095 * k, skin, op); sc.sphere(b, .011 * k, skin, op);
+  }
+  const t0 = pt(T, [.04, .055, -.005]), t1 = pt(T, [.1, .095, -.02]), t2 = pt(T, [.14, .105, -.04]);
+  sc.cyl(t0, t1, .013 * k, skin, op); sc.cyl(t1, t2, .011 * k, skin, op);
+}
+function arm(sc, P, o = {}) {
+  const op = o.opacity ? { opacity: o.opacity } : {};
+  limb(sc, SH, P.elbow, .1, .075, SLEEVE, op); limb(sc, P.elbow, P.hand, .07, .048, SKIN, op);
+  sc.sphere(SH, .11, SLEEVE, op); sc.sphere(P.elbow, .076, SKIN, op); sc.sphere(P.hand, .05, SKIN, op);
+  handMesh(sc, P.T, op);
+}
+function joints(sc, P, hi = [0, 1, 2, 3], dim = .25) {
+  const rr = [.24, .17, .14, .11];
+  P.ax.forEach((w, i) => {
+    const on = hi.includes(i), o = on ? {} : { opacity: dim };
+    ring(sc, i === 1 ? MR.add(SH, MR.scl(w, -.09)) : P.at[i], w, rr[i], JC[i], Object.assign({ tube: on ? .014 : .008 }, o));
+    if (on) sc.label(MR.add(P.at[i], MR.add(MR.scl(w, i === 1 ? -.2 : .02), [0, 0, i === 0 ? .42 : i === 1 ? -.12 : .2])), (i + 1) + ' ' + JN[i], JC[i]);
+  });
+}
+function scene(sc, P, o = {}) {
+  sc.grid(4, 16); person(sc); arm(sc, P);
+  if (o.joints !== false) joints(sc, P, o.hi || [0, 1, 2, 3]);
+  if (o.frame !== false) sc.frame(P.T, o.fl || .3, o.flab === undefined ? 'hand {b}' : o.flab);
+  sc.line([P.hand, [P.hand[0], P.hand[1], 0]], '--grey', true);                               // drop line: reads height
+  sc.sphere([P.hand[0], P.hand[1], .002], .025, '--grey', { opacity: .6 });
+}
+function elbowSweep(q, tab) { return [...Array(51)].map((_, i) => pose([q[0], q[1], i / 50 * 150 * D, q[3]], tab).hand); }
+
+/* ---------- the nine lessons ---------- */
+/* step: [title, text, preset]; preset may set controls (degrees) and S.tab / S.mode */
+const LESSONS = [
+{ name: 'From knob settings to the hand', ctrls: [],
+  steps: [
+    ['q: four knob settings', 'The arm has four joints, drawn as coloured rings: shoulder yaw (turn left/right), shoulder elevation (raise), elbow flexion (bend), wrist roll (twist). The list of their angles is q. Every slider is one entry of q. The little arrow on each ring points in that joint\'s + direction.', { yaw: -20, el: -35, eb: 55, roll: 25 }],
+    ['T(q): where the hand is, which way it points', 'Given q, every link is fixed, so the hand has a position p (the dot) and an orientation R (the red/green/blue arrows: the hand\'s own x, y, z). Together T = (R, p). The dashed drop line reads its height off the floor.'],
+    ['Turn one knob: the elbow path', 'Press Play. Only the elbow moves. The hand follows the gold curve, a circle about the elbow axis. Predict it before you press: the circle lies in the plane the upper arm swings in.'],
+    ['Then: how fast, and how hard', 'The orange arrow is the hand speed when the elbow turns at 1 rad/s (V = J q̇, page ' + (FIRST + 10) + '). The red arrow is the weight of a 1.5 kg ball. Holding it needs τ = JᵀF at each joint (page ' + (FIRST + 12) + '). Moving the arm\'s own mass adds M q̈ + c + g (page ' + (FIRST + 19) + ').'],
+  ],
+  play: ph => ({ eb: 75 + 70 * Math.sin(ph) }),
+  draw(sc, P, s, k) {
+    scene(sc, P, { frame: k >= 1, hi: k === 2 ? [2] : [0, 1, 2, 3] });
+    if (k >= 1) { sc.line([[0, 0, 0], P.hand], '--muted', true); sc.label(MR.scl(P.hand, .5), 'p', '--muted'); sc.frame(MR.eye(4), .35, '{s} world'); }
+    if (k >= 2) { sc.line(elbowSweep(P.q, false), GOLD); }
+    if (k === 3) {
+      const v = MR.cross(P.ax[2], MR.sub(P.hand, P.elbow)); sc.arrow(P.hand, MR.scl(v, .5), '--b', 1); sc.label(MR.add(P.hand, MR.scl(v, .5)), 'V (elbow 1 rad/s)', '--b');
+      const ball = pt(P.T, [.11, 0, -.08]); sc.sphere(ball, .06, '--bad'); sc.arrow(ball, [0, 0, -.4], '--bad', 1); sc.label(MR.add(ball, [0, 0, -.4]), 'weight F', '--bad');
+    }
+  },
+  math(P, s, k) {
+    const deg = P.q.map(x => f(x / D, 0) + '°');
+    if (k === 0) return `${E(`q = (yaw, elevation, elbow, roll)
+  = (${deg.join(', ')})`)}<p>Four numbers, one per joint. They are the robot's whole state of <b>where</b>: nothing else is needed to draw every link.</p>`;
+    if (k === 1 || k === 2) return `${E(SL.mat(P.T, 2, 'T(q)'))}<p>Columns 1–3 hold R (the hand's x, y, z arrows in world coordinates). Column 4 holds p = ${vec(P.hand)} m.</p>${k === 2 ? `<p>Elbow alone: the hand stays ${f(L2, 2)} m from the elbow, so the path is a circle of radius 0.65 m.</p>` : ''}`;
+    const ball = pt(P.T, [.11, 0, -.08]), F = [0, 0, -1.5 * G0], tau = jointScrews(P).map(Sv => MR.dot(Sv, [...MR.cross(ball, F), ...F]));
+    const v = MR.cross(P.ax[2], MR.sub(P.hand, P.elbow));
+    return `${E(`elbow 1 rad/s → hand V = ${vec(v)} m/s
+ball weight F = (0, 0, −14.7) N
+τ = JᵀF = (${tau.map(x => f(x, 1)).join(', ')}) N·m`)}<p>Read τ as: how hard each motor must push to hold the ball still. The elbow and elevation carry it; yaw and roll axes are vertical or along the forearm, so they carry little. Moving adds M q̈ + c + g.</p>`;
+  } },
+{ name: 'Count the freedoms', ctrls: [],
+  steps: [
+    ['Count bodies and joints', 'Bodies: ground (the torso), a small link between the two shoulder joints, upper arm, forearm, hand: N = 5. Joints: 4 revolute, each allows 1 freedom. Grübler: dof = 6(N − 1 − J) + Σf = 6(5 − 1 − 4) + 4 = 4.'],
+    ['One knob at a time', 'Press Play. Each joint moves alone in turn; its ring lights up. Four independent knobs, so the C-space is 4-dimensional.'],
+    ['Wrist roll moves the frame, not the point', 'Press Play. Roll spins the hand about the forearm axis. The hand point p (and its floor dot) stays still while the y and z arrows turn. A freedom need not move the hand point; it may only turn it.', { roll: 25 }],
+    ['4 knobs < 6 pose numbers', 'A hand pose T needs 6 numbers (3 position, 3 orientation). This arm has 4, so most poses cannot be reached at all. The faded hand is a pose the arm cannot reach.'],
+  ],
+  play: (ph, k) => {
+    if (k === 2) return { roll: 25 + 150 * Math.sin(ph) };
+    const j = Math.floor(ph / (2 * Math.PI)) % 4, base = [-20, -35, 55, 25], amp = [60, 35, 55, 120], key = ['yaw', 'el', 'eb', 'roll'], out = {};
+    key.forEach((n, i) => out[n] = base[i]); out[key[j]] = base[j] + amp[j] * Math.sin(ph); S.active = j; return out;
+  },
+  draw(sc, P, s, k) {
+    scene(sc, P, { hi: k === 1 && SL.playing ? [S.active] : k === 2 ? [3] : [0, 1, 2, 3] });
+    if (k === 2) { S.trail.push(P.hand); if (S.trail.length > 80) S.trail.shift(); sc.label(P.hand, 'p stays put', GOLD); }
+    if (k === 3) { const Tg = MR.makeT(MR.mul(rx(1.2), ry(.6)), [.7, -.8, 1.55]); handMesh(sc, Tg, { opacity: .35 }, '#9aa4b2'); sc.frame(Tg, .25, 'unreachable pose'); }
+  },
+  math(P, s, k) {
+    if (k === 0) return `${E(`spatial chain: dof = 6(N − 1 − J) + Σfᵢ
+N = 5 bodies, J = 4 joints, fᵢ = 1
+dof = 6(5 − 1 − 4) + 4 = 4`)}<p>The 6 is for a spatial rigid body (3 to place, 3 to turn). A planar body would use 3.</p>`;
+    if (k === 1) return `${E(`q = (${P.q.map(x => f(x / D, 0) + '°').join(', ')})`)}<p>Watch which entry changes while the others stay still: independent coordinates.</p>`;
+    if (k === 2) return `${E(`p = ${vec(P.hand, 3)} m   (unchanged by roll)
+R column y = ${vec(MR.col(P.R, 1))}   (turns)`)}<p>Roll is a real freedom of the hand <b>frame</b>, not of the hand <b>point</b>.</p>`;
+    return `${E(`dim C-space = 4      dim of a pose T = 6`)}<p>Four equations' worth of motion, six numbers to hit: a general target pose is unreachable. Task-space pages pick only the numbers the job needs.</p>`;
+  } },
+{ name: 'A configuration is a point on a shape', ctrls: [],
+  steps: [
+    ['Two unlimited angles = a torus', 'Shoulder yaw and wrist roll are treated as unlimited (an idealisation). Each lives on a circle, so the pair lives on a doughnut, a torus. The violet dot on the torus is the current (yaw, roll): around the big ring = yaw, around the tube = roll.'],
+    ['Cross ±180°: the readout wraps, the robot does not', 'Press Play: yaw keeps increasing. The principal-angle readout jumps from +180° to −180°, yet the arm and the dot on the torus move smoothly. The jump is in the numbers, not in the robot.', { yaw: 120 }],
+    ['Limited joints are intervals, not circles', 'Elevation (−70° … 80°) and elbow (0° … 150°) have stops. The coloured fans show their allowed ranges; the bright line is the current angle. A joint with stops lives on a line segment.'],
+    ['Wrap the difference', 'From yaw 170° to yaw −170° is 20°, not 340°. Green: the short way (wrapped difference). Red dashed: the long way a naive subtraction would command. Move yaw to see both.', { yaw: -170 }],
+  ],
+  play: (ph, k) => k === 1 ? { yaw: ((120 + ph * 19 + 360) % 720) - 360, roll:25 + 60 * Math.sin(ph * .5) } : { yaw: -20 + 150 * Math.sin(ph * .5), roll: 25 + 150 * Math.sin(ph * .8) },
+  draw(sc, P, s, k) {
+    scene(sc, P, { hi: k === 2 ? [1, 2] : [0, 3] });
+    const C = [-.2, -1.75, 1.35], Rt = .42, rt = .16;
+    const tor = wire(sc, new THREE.TorusGeometry(Rt, rt, 18, 48), C, '--d', .22); tor.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 1, 0));
+    const onT = (u, v) => MR.add(C, [(Rt + rt * Math.cos(v)) * Math.cos(u), (Rt + rt * Math.cos(v)) * Math.sin(u), rt * Math.sin(v)]);
+    S.trail.push([P.q[0], P.q[3]]); if (S.trail.length > 90) S.trail.shift();
+    sc.line(S.trail.map(([u, v]) => onT(u, v)), '--d'); sc.sphere(onT(P.q[0], P.q[3]), .04, '--d'); sc.label(MR.add(C, [0, 0, .32]), 'C-space slice: (yaw, roll) on a torus', '--d');
+    if (k === 2) {
+      const fan = (c, w, rad, a0, a1, cur, col, base) => { const pts = []; for (let i = 0; i <= 40; i++) pts.push(MR.add(c, MR.scl(base(a0 + (a1 - a0) * i / 40), rad))); sc.line([c, ...pts, c], col); sc.line([c, MR.add(c, MR.scl(base(cur), rad * 1.15))], col); };
+      fan(SH, P.ax[1], .34, -70 * D, 80 * D, P.q[1], JC[1], a => MR.mv(MR.mul(rz(P.q[0]), ry(-a)), [1, 0, 0]));
+      fan(P.elbow, P.ax[2], .28, 0, 150 * D, P.q[2], JC[2], a => MR.mv(MR.mul(P.up, ry(-a)), [1, 0, 0]));
+    }
+    if (k === 3) {
+      const tgt = 170 * D, d = wrap(P.q[0] / D - 170) * D, circ = (a0, a1) => [...Array(61)].map((_, i) => MR.add(SH, MR.scl([Math.cos(a0 + (a1 - a0) * i / 60), Math.sin(a0 + (a1 - a0) * i / 60), 0], .45)));
+      sc.line(circ(tgt, tgt + d), '--c'); sc.line(circ(tgt, tgt + d - Math.sign(d || 1) * 2 * Math.PI), '--bad', true);
+      sc.arrow(SH, [.45 * Math.cos(tgt), .45 * Math.sin(tgt), 0], '--muted', 1); sc.label(MR.add(SH, [.5 * Math.cos(tgt), .5 * Math.sin(tgt), .05]), 'from 170°', '--muted');
+    }
+  },
+  math(P, s, k) {
+    const yawRaw = SL.v.yaw, pr = wrap(yawRaw);
+    if (k <= 1) return `${E(`yaw (accumulated) = ${f(yawRaw, 0)}°
+principal yaw      = ${f(pr, 0)}°   ∈ (−180°, 180°]
+roll               = ${f(SL.v.roll, 0)}°`)}<p>Topology (a torus) is fixed by the robot. The numbers you store are your choice, and every choice of three-or-fewer plain angles has a seam somewhere.</p>`;
+    if (k === 2) return `${E(`elevation ${f(P.q[1] / D, 0)}° ∈ [−70°, 80°]
+elbow     ${f(P.q[2] / D, 0)}° ∈ [0°, 150°]`)}<p>C-space of this arm = circle × interval × interval × circle. Its dimension is 4; its shape is not a plain box.</p>`;
+    const d = wrap(SL.v.yaw - 170);
+    return `${E(`naive  Δ = ${f(SL.v.yaw, 0)}° − 170° = ${f(SL.v.yaw - 170, 0)}°
+wrapped Δ = wrap(Δ)  = ${f(d, 0)}°`)}<p>A controller fed the naive Δ would swing the arm the long way round.</p>`;
+  } },
+{ name: 'Constrain the hand to a tabletop', ctrls: [], buttons: ['tab'],
+  steps: [
+    ['A tabletop at shoulder height', 'The green plane is a table at z = 1 m. With the hand free, nothing ties the hand to it: four free knobs.', { tab: false }],
+    ['Put the hand on the table: g(q) = 0', 'Now the rule g(q) = hand height − 1 = 0 holds. Elevation is no longer a free knob: it is computed from the elbow so the hand stays on the table. Press Play: the hand slides along the table and leaves a trail.', { tab: true }],
+    ['4 − 1 = 3', 'One position equation removes one coordinate: three independent knobs remain (yaw, elbow, roll). This is a holonomic constraint: a rule on q itself. A wheel\'s no-sideways-slip rule constrains only velocities (nonholonomic) and removes no coordinate.', { tab: true }],
+    ['Task space vs workspace', 'Task space is the set of numbers the job cares about, here (x, y) on the table. Workspace is the part the arm can actually reach: the wire sphere has radius L₁ + L₂ = 1.45 m; on the table it leaves a disc.', { tab: true }],
+  ],
+  play: ph => ({ eb: 75 + 70 * Math.sin(ph), yaw: -20 + 40 * Math.sin(ph * .37) }),
+  draw(sc, P, s, k) {
+    scene(sc, P, { hi: S.tab ? [0, 2, 3] : [0, 1, 2, 3] });
+    const pl = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 3.2), sc.mat('--c', { opacity: .14 })); pl.rotation.x = -Math.PI / 2; pl.position.copy(sc.V([.4, -.3, 1])); sc.dyn.add(pl);
+    sc.label([1.8, -1.6, 1.02], 'table z = 1 m', '--c');
+    if (S.tab) { S.trail.push(P.hand); if (S.trail.length > 150) S.trail.shift(); sc.line(S.trail, GOLD); }
+    if (k === 3) {
+      wire(sc, new THREE.SphereGeometry(L1 + L2, 24, 16), SH, '--a', .1);
+      sc.line([...Array(73)].map((_, i) => MR.add(SH, [1.45 * Math.cos(i * 5 * D), 1.45 * Math.sin(i * 5 * D), 0])), '--a');
+      sc.label([0, -1.5, 1.05], 'workspace edge on the table', '--a');
+    }
+  },
+  math(P, s, k) {
+    const g = P.hand[2] - 1;
+    return `${E(`g(q) = z_hand − 1 = ${f(g, 6)} m
+elevation = ${S.tab ? '−atan2(L₂ sin q₃, L₁ + L₂ cos q₃) = ' + f(P.q[1] / D, 1) + '°' : f(P.q[1] / D, 1) + '° (free)'}
+independent DOF = ${S.tab ? 3 : 4}`)}${k === 3 ? `<p>Reach on the table: |(x, y)| ≤ 1.45 m from the shoulder; here ${f(Math.hypot(P.hand[0], P.hand[1]), 2)} m.</p>` : '<p>The table is a geometric rule, not a simulated contact force.</p>'}`;
+  } },
+{ name: 'See the columns of a rotation matrix', ctrls: [],
+  steps: [
+    ['Three arrows = three columns of R', 'The red, green and blue arrows are the hand\'s own x (along the fingers), y (toward the thumb) and z (out of the back of the hand), written in world coordinates. Stack them side by side: that is R. The faint triad at the origin is the world frame.'],
+    ['Twist the wrist: centre fixed, two arrows turn', 'Press Play. Roll turns about the hand\'s x axis: the red arrow and the hand point stay; green and blue sweep. Only columns 2 and 3 of R change.'],
+    ['Why it is a rotation: RᵀR = I, det R = 1', 'Each arrow has length 1 and the three are perpendicular (RᵀR = I), and they form a right-handed set (det R = +1). Nine numbers, six rules, three freedoms left: SO(3) is 3-dimensional.'],
+    ['R carries a hand vector into the world', 'The magenta arrow is the thumb direction written in hand coordinates, v_b = (0.4, 0.9, −0.2). In world coordinates it is v_s = R v_b. Rᵀ goes back.'],
+  ],
+  play: ph => ({ roll: 25 + 150 * Math.sin(ph) }),
+  draw(sc, P, s, k) {
+    scene(sc, P, { fl: .5, hi: k === 1 ? [3] : [] });
+    sc.frame(MR.eye(4), .4, '{s}');
+    ['x', 'y', 'z'].forEach((n, j) => sc.label(MR.add(P.hand, MR.scl(MR.col(P.R, j), .56)), n + '_b = column ' + (j + 1), ['#e05555', '#3fb950', '#4e8cff'][j]));
+    if (k === 3) { const vs = MR.mv(P.R, MR.unit([.4, .9, -.2])); sc.arrow(P.hand, MR.scl(vs, .4), '--e', 1); sc.label(MR.add(P.hand, MR.scl(vs, .45)), 'thumb v', '--e'); }
+  },
+  math(P, s, k) {
+    const R = P.R, I = MR.mul(MR.T(R), R), err = Math.hypot(...MR.msub(I, MR.eye(3)).flat());
+    let t = `${E(SL.mat(R, 3, 'R'))}`;
+    if (k === 2) t += `${E(`|x| = ${f(MR.norm(MR.col(R, 0)), 4)}  |y| = ${f(MR.norm(MR.col(R, 1)), 4)}  |z| = ${f(MR.norm(MR.col(R, 2)), 4)}
+x·y = ${f(MR.dot(MR.col(R, 0), MR.col(R, 1)), 4)}   ‖RᵀR − I‖ = ${err.toExponential(1)}
+det R = ${f(MR.det(R), 6)}`)}`;
+    if (k === 3) { const vb = MR.unit([.4, .9, -.2]); t += `${E(`v_b = ${vec(vb)}
+v_s = R v_b = ${vec(MR.mv(R, vb))}
+Rᵀ v_s = ${vec(MR.mv(MR.T(R), MR.mv(R, vb)))} = v_b`)}`; }
+    else if (k < 2) t += `<p>Column 1 = hand x in world = ${vec(MR.col(R, 0))}.</p>`;
+    return t;
+  } },
+{ name: 'Angular velocity and point velocity', ctrls: [],
+  steps: [
+    ['The elbow\'s spin is an arrow ω', 'Turn only the elbow at 1 rad/s. Its angular velocity is the orange arrow along the elbow axis: direction = axis (right-hand rule), length = rate.'],
+    ['Every point moves at ω × r', 'The gold arrow at the hand is v = ω × r, with r (dashed) from the elbow to the hand. It is tangent to the faint circle the hand would trace. Press Play to watch it stay tangent.'],
+    ['Each axis tip moves at ω × axis: Ṙ = [ω]R', 'The small gold arrows sit on the tips of the hand\'s red/green/blue arrows: each moves at ω × (that column). Stacked, that is Ṙ = [ω_s]R. Nine numbers, but only three (ω) are free.'],
+    ['Same spin, two coordinate lists', 'ω_s lists the spin in world axes; ω_b = Rᵀω_s lists the same arrow in the hand\'s own axes. Different numbers, same length, same arrow.'],
+  ],
+  play: ph => ({ eb: 75 + 65 * Math.sin(ph) }),
+  draw(sc, P, s, k) {
+    scene(sc, P, { hi: [2], fl: k >= 2 ? .4 : .3 });
+    const w = P.ax[2], r = MR.sub(P.hand, P.elbow), v = MR.cross(w, r);
+    sc.arrow(P.elbow, MR.scl(w, .55), '--b', 1); sc.label(MR.add(P.elbow, MR.scl(w, .6)), 'ω (1 rad/s)', '--b');
+    if (k >= 1) { sc.line([P.elbow, P.hand], '--muted', true); sc.label(MR.add(P.elbow, MR.scl(r, .5)), 'r', '--muted'); sc.arrow(P.hand, MR.scl(v, .45), GOLD, 1); sc.label(MR.add(P.hand, MR.scl(v, .5)), 'v = ω × r', GOLD); sc.line(elbowSweep(P.q, false), GOLD, true); }
+    if (k === 2) [0, 1, 2].forEach(j => { const tip = MR.add(P.hand, MR.scl(MR.col(P.R, j), .4)); sc.arrow(tip, MR.scl(MR.cross(w, MR.col(P.R, j)), .25), GOLD, 1, .04); });
+  },
+  math(P, s, k) {
+    const w = P.ax[2], r = MR.sub(P.hand, P.elbow), v = MR.cross(w, r), wb = MR.mv(MR.T(P.R), w);
+    if (k <= 1) return `${E(`ω_s = ${vec(w, 3)} rad/s
+r   = ${vec(r, 3)} m
+v = ω × r = ${vec(v, 3)} m/s   |v| = ${f(MR.norm(v), 3)}`)}<p>|v| = |ω| |r| = 0.65 m/s here because r ⟂ ω.</p>`;
+    if (k === 2) { const Rd = MR.mul(MR.skew(w), P.R); return `${E(SL.mat(Rd, 2, 'Ṙ = [ω]R'))}<p>Each column is ω × (a column of R). RᵀṘ is skew-symmetric: that is the 6 rules RᵀR = I, differentiated.</p>`; }
+    return `${E(`ω_s = ${vec(w, 3)}   |ω_s| = ${f(MR.norm(w), 3)}
+ω_b = Rᵀω_s = ${vec(wb, 3)}   |ω_b| = ${f(MR.norm(wb), 3)}`)}<p>A gyro strapped to the hand reads ω_b.</p>`;
+  } },
+{ name: 'Build a rotation with an exponential', ctrls: ['prog'],
+  steps: [
+    ['An axis and an angle', 'Pick a unit axis ω̂ (gold, the diagonal (1, 1, 1)/√3 through the hand) and an angle θ. Rotation progress sets θ from 0° to 120°.', { prog: 50 }],
+    ['Watch e^[ω̂]θ turn the hand', 'Press Play. The ghost hand turns about the gold axis: R_new = e^[ω̂]θ R. The arc is the path of the tip of the red arrow. At 120° about the diagonal, x → y → z → x.'],
+    ['log goes back', 'Given only R and R_new, the matrix log of R_new Rᵀ returns ω̂θ: the axis and the angle. The math panel recovers θ live.'],
+    ['Why not R + ṘΔt?', 'One big Euler step R + [ω]Rθ (grey arrows) is not a rotation: its arrows grow and stop being perpendicular. The exponential stays on SO(3) for any θ. Integrate gyros with R e^[ω_b]Δt.'],
+  ],
+  play: ph => ({ prog: 50 - 50 * Math.cos(ph) }),
+  draw(sc, P, s, k) {
+    scene(sc, P, { hi: [], fl: .35 });
+    const a = MR.unit([1, 1, 1]), th = s.prog * 2 * Math.PI / 3, Rn = MR.mul(MR.expRot(a, th), P.R), Tn = MR.makeT(Rn, P.hand);
+    sc.line([MR.add(P.hand, MR.scl(a, -.5)), MR.add(P.hand, MR.scl(a, .7))], GOLD); sc.label(MR.add(P.hand, MR.scl(a, .72)), 'ω̂', GOLD);
+    handMesh(sc, Tn, { opacity: .45 }, '#f0c9a6'); sc.frame(Tn, .45, 'R_new');
+    sc.line([...Array(41)].map((_, i) => MR.add(P.hand, MR.scl(MR.mv(MR.expRot(a, th * i / 40), MR.col(P.R, 0)), .45))), GOLD);
+    if (k === 3) { const Rd = MR.madd(P.R, MR.mscl(MR.mul(MR.skew(a), P.R), th)); [0, 1, 2].forEach(j => sc.arrow(P.hand, MR.scl(MR.col(Rd, j), .45), '--grey', 1)); sc.label(MR.add(P.hand, MR.scl(MR.col(Rd, 0), .5)), 'R + ṘΔt', '--grey'); }
+  },
+  math(P, s, k) {
+    const a = MR.unit([1, 1, 1]), th = s.prog * 2 * Math.PI / 3, Rn = MR.mul(MR.expRot(a, th), P.R), lg = MR.logRot(MR.mul(Rn, MR.T(P.R)));
+    if (k === 3) { const Rd = MR.madd(P.R, MR.mscl(MR.mul(MR.skew(a), P.R), th)); return `${E(`θ = ${f(th / D, 1)}°
+Euler step: |columns| = ${[0, 1, 2].map(j => f(MR.norm(MR.col(Rd, j)), 3)).join(', ')}
+exponential: |columns| = 1.000, 1.000, 1.000`)}<p>The Euler columns have length √(1 + θ²) because ω × x ⟂ x.</p>`; }
+    return `${E(`R_new = e^[ω̂]θ R,   ω̂ = (0.577, 0.577, 0.577),  θ = ${f(th / D, 1)}°
+e^[ω̂]θ = I + sin θ [ω̂] + (1 − cos θ)[ω̂]²     (Rodrigues)
+log(R_new Rᵀ) = ${vec(lg, 3)}  →  |·| = ${f(MR.norm(lg) / D, 1)}°`)}<p>This turns a rigid hand about its own centre. It is not an inverse-kinematics solution for the four joints.</p>`;
+  } },
+{ name: 'Pose, twist and screw', ctrls: ['prog'], buttons: ['mode'],
+  steps: [
+    ['A pose T = (R, p)', 'The hand pose is one 4×4 matrix: R in the top-left, p in the right column. The dashed line is p from the world origin.'],
+    ['A twist: one spin plus one slide', 'A twist V = (ω, v) is a whole-body velocity: ω is the spin, v the velocity of the body point now at the world origin. Any point r moves at v + ω × r: the small gold arrows on the fingertips, wrist and thumb.', { mode: 2 }],
+    ['Rotation, translation, screw', 'Choose a mode and press Play. The ghost hand follows e^[V]θ T. Rotation: spin about the vertical axis through the origin. Translation: slide up. Screw: both together, a helix.', { mode: 2 }],
+    ['Every twist is one screw', 'However you pick ω and v, the motion is a turn about one line plus a slide along it: the gold line. Its point q = ω × v/|ω|² and pitch h = ω·v/|ω|² (slide per radian).', { mode: 2 }],
+  ],
+  play: ph => ({ prog: 50 - 50 * Math.cos(ph) }),
+  draw(sc, P, s, k) {
+    scene(sc, P, { hi: [] });
+    sc.frame(MR.eye(4), .35, '{s}');
+    if (k === 0) { sc.line([[0, 0, 0], P.hand], '--muted', true); sc.label(MR.scl(P.hand, .5), 'p', '--muted'); return; }
+    const { V, moved } = spatial(P.T, S.mode, s.prog), w = V.slice(0, 3), v = V.slice(3);
+    const path = [...Array(41)].map((_, i) => MR.pof(spatial(P.T, S.mode, i / 40).moved)); sc.line(path, '--e', true);
+    handMesh(sc, moved, { opacity: .45 }, '#f0c9a6'); sc.frame(moved, .3, '');
+    if (MR.norm(w) > 0) { sc.line([[0, 0, -.1], [0, 0, 2.6]], GOLD); sc.label([0, 0, 2.6], 'screw axis', GOLD); }
+    else { sc.line([P.hand, MR.add(P.hand, [0, 0, 1.2])], GOLD); sc.label(MR.add(P.hand, [0, 0, 1.2]), 'slide direction', GOLD); }
+    if (k >= 1) [[.232, 0, -.042], [0, 0, 0], [.14, .105, -.04]].forEach(b => { const r = pt(P.T, b); sc.arrow(r, MR.scl(MR.add(v, MR.cross(w, r)), .5), GOLD, 1, .04); });
+  },
+  math(P, s, k) {
+    if (k === 0) return `${E(SL.mat(P.T, 2, 'T'))}<p>T⁻¹ = (Rᵀ, −Rᵀp). Ṫ is not a velocity you store; the twist is.</p>`;
+    const { V } = spatial(P.T, S.mode, s.prog), w = V.slice(0, 3), v = V.slice(3), A = MR.adj(P.T), Vb = MR.solve(A, V), n2 = MR.dot(w, w);
+    const screw = n2 > 0 ? `q = ω × v/|ω|² = ${vec(MR.scl(MR.cross(w, v), 1 / n2))},  h = ω·v/|ω|² = ${f(MR.dot(w, v) / n2, 2)} m/rad` : 'ω = 0: pure translation, pitch ∞';
+    return `${E(`V_s = (ω, v) = (${V.map(x => f(x, 2)).join(', ')})
+V_b = [Ad_T]⁻¹ V_s = (${Vb.map(x => f(x, 2)).join(', ')})
+${screw}
+θ = ${f(s.prog * 120, 0)}°`)}<p>Same motion, two lists of six numbers: world-frame V_s and hand-frame V_b.</p>`;
+  } },
+{ name: 'Screws, joints and wrenches', ctrls: ['prog', 'mass'], buttons: ['mode'],
+  steps: [
+    ['Ride a screw: T = e^[S]θ T₀', 'A constant twist integrates to an exponential: T(θ) = e^[S]θ T₀ with the axis fixed in the world (left). Press Play to ride the helix.', { mode: 2 }],
+    ['Every joint is a screw', 'Each joint axis, written as a screw S = (ω, −ω × q) through a point q on it, is a long coloured line. Their product of exponentials is forward kinematics (page ' + (FIRST + 9) + ').'],
+    ['A wrench: moment and force together', 'The hand holds a ball. Its weight f acts at p; about the world origin it also makes a moment m = p × f. F = (m, f) is a wrench, packed like a twist.'],
+    ['τ = JᵀF: torque each joint must give', 'Joint i must supply τᵢ = Sᵢ·F, the moment of the weight about its own axis. The coloured arrows along the axes show τᵢ. Raise the arm or add mass and watch elevation and elbow load up; yaw stays near zero because its axis is vertical.'],
+    ['Power does not care about frames', 'Twists change frame with Ad_T, wrenches with Ad_Tᵀ, so the power VᵀF is the same number in world or hand coordinates. That one fact is why τ = JᵀF works.'],
+  ],
+  play: (ph, k) => k <= 0 ? { prog: 50 - 50 * Math.cos(ph) } : { el: -25 + 40 * Math.sin(ph * .7), eb: 70 + 55 * Math.sin(ph) },
+  draw(sc, P, s, k) {
+    scene(sc, P, { hi: k === 1 || k === 3 ? [0, 1, 2, 3] : [] });
+    if (k === 0) {
+      const { moved } = spatial(P.T, 2, s.prog); sc.line([...Array(41)].map((_, i) => MR.pof(spatial(P.T, 2, i / 40).moved)), '--e', true);
+      handMesh(sc, moved, { opacity: .45 }, '#f0c9a6'); sc.frame(moved, .3, 'e^[S]θ T₀'); sc.line([[0, 0, -.1], [0, 0, 2.6]], GOLD); sc.label([0, 0, 2.6], 'S', GOLD); return;
+    }
+    if (k === 1) P.ax.forEach((w, i) => { sc.line([MR.add(P.at[i], MR.scl(w, -1.1)), MR.add(P.at[i], MR.scl(w, 1.1))], JC[i]); sc.label(MR.add(P.at[i], MR.scl(w, 1.15)), 'S' + (i + 1), JC[i]); });
+    if (k >= 2) {
+      const ball = pt(P.T, [.11, 0, -.08]), fz = -s.m * G0, F = [...MR.cross(ball, [0, 0, fz]), 0, 0, fz];
+      sc.sphere(ball, .06, '--bad'); sc.arrow(ball, [0, 0, fz * .04], '--bad', 1); sc.label(MR.add(ball, [0, 0, fz * .04]), 'f = m g', '--bad');
+      if (k === 2) { sc.line([[0, 0, 0], ball], '--muted', true); sc.arrow([0, 0, 0], MR.scl(F.slice(0, 3), .05), '--c', 1); sc.label(MR.scl(F.slice(0, 3), .055), 'm = p × f', '--c'); }
+      if (k === 3) jointScrews(P).forEach((Sv, i) => { const t = MR.dot(Sv, F); sc.arrow(P.at[i], MR.scl(P.ax[i], t * .025), JC[i], 1); sc.label(MR.add(P.at[i], MR.scl(P.ax[i], t * .025 + (t >= 0 ? .06 : -.06))), 'τ' + (i + 1) + ' = ' + f(t, 1), JC[i]); });
+      if (k === 4) { const Vs = jointScrews(P)[2]; sc.arrow(P.elbow, MR.scl(P.ax[2], .45), '--b', 1); sc.label(MR.add(P.elbow, MR.scl(P.ax[2], .5)), 'elbow twist V', '--b'); }
+    }
+  },
+  math(P, s, k) {
+    const Ss = jointScrews(P);
+    if (k === 0) { const { moved } = spatial(P.T, 2, s.prog); return `${E(`S = (0, 0, 1, 0, 0, 0.18): pitch 0.18 m/rad
+θ = ${f(s.prog * 120, 0)}°   hand lands at ${vec(MR.pof(moved))}`)}<p>World-fixed axis → multiply on the left. Body-fixed axis → on the right: T₀e^[S_b]θ.</p>`; }
+    if (k === 1) return `${E(Ss.map((x, i) => 'S' + (i + 1) + ' = (' + x.map(y => f(y, 2)).join(', ') + ')').join('\n'))}<p>These are exactly the columns of the space Jacobian J_s at this pose.</p>`;
+    const ball = pt(P.T, [.11, 0, -.08]), fz = -s.m * G0, F = [...MR.cross(ball, [0, 0, fz]), 0, 0, fz], tau = Ss.map(x => MR.dot(x, F));
+    if (k === 2) return `${E(`ball at p = ${vec(ball)} m,  f = (0, 0, ${f(fz, 1)}) N
+F_s = (p × f, f) = (${F.map(x => f(x, 2)).join(', ')})`)}<p>The moment part depends on where you stand (the reference point); the force part does not.</p>`;
+    if (k === 3) return `${E(`τᵢ = Sᵢ · F_s      (J_sᵀ F_s)
+τ = (${tau.map(x => f(x, 2)).join(', ')}) N·m
+     yaw   elev   elbow   roll`)}<p>This is the static holding torque. Moving the arm adds M(q)q̈ + c(q, q̇) + g(q) for its own mass.</p>`;
+    const Vs = Ss[2], Vb = MR.solve(MR.adj(P.T), Vs), Fb = MR.mv(MR.T(MR.adj(P.T)), F);
+    return `${E(`V_s = elbow at 1 rad/s = (${Vs.map(x => f(x, 2)).join(', ')})
+V_b = (${Vb.map(x => f(x, 2)).join(', ')})
+F_b = [Ad_T]ᵀ F_s = (${Fb.map(x => f(x, 2)).join(', ')})
+V_s·F_s = ${f(MR.dot(Vs, F), 4)} W    V_b·F_b = ${f(MR.dot(Vb, Fb), 4)} W`)}<p>Equal: power is one number, whatever frame you write it in. The power drawn is −τ_elbow × 1 rad/s.</p>`;
+  } },
+];
+
+/* ---------- which steps this page shows ---------- */
+const STEPS = [];
+(ALL ? LESSONS.map((_, i) => i) : [ONE]).forEach(li => LESSONS[li].steps.forEach((s, k) => STEPS.push({ li, k, title: (ALL ? (FIRST + li) + ' · ' : '') + s[0], text: s[1], set: s[2] })));
+const cur = () => STEPS[SL.st];
+
+const CTRLS = [
+  { id: 'yaw', label: '1 shoulder yaw', min: -360, max: 360, value: -20, fmt: x => x + '°' },
+  { id: 'el', label: '2 shoulder elevation', min: -70, max: 80, value: -35, fmt: x => x + '°' },
+  { id: 'eb', label: '3 elbow flexion', min: 0, max: 150, value: 55, fmt: x => x + '°' },
+  { id: 'roll', label: '4 wrist roll', min: -180, max: 180, value: 25, fmt: x => x + '°' },
+  { id: 'prog', label: 'motion progress', min: 0, max: 100, value: 50, fmt: x => x + '%' },
+  { id: 'mass', label: 'ball mass', min: 0, max: 500, value: 150, fmt: x => f(x / 100, 1) + ' kg' },
+];
+const BTN_KEYS = ['tab', 'm0', 'm1', 'm2'];
+function syncUi() {
+  const L = LESSONS[cur().li], labels = document.querySelectorAll('#controls .ctl'), btns = document.querySelectorAll('#btns button');
+  CTRLS.forEach((c, i) => { const show = i < 4 || L.ctrls.includes(c.id); labels[i].style.display = show ? '' : 'none'; });
+  labels[1].querySelector('input').disabled = S.tab && cur().li === 3;
+  const nPlay = 2;
+  BTN_KEYS.forEach((key, i) => {
+    const b = btns[nPlay + i], show = key === 'tab' ? (L.buttons || []).includes('tab') : (L.buttons || []).includes('mode');
+    b.style.display = show ? '' : 'none';
+    b.setAttribute('aria-pressed', key === 'tab' ? String(S.tab) : String(S.mode === +key[1]));
+  });
+}
+function apply(set) {
+  if (!set) return;
+  Object.entries(set).forEach(([k, v]) => { if (k === 'tab') S.tab = v; else if (k === 'mode') S.mode = v; else SL.setControl(k, v); });
+}
+
+SL.app({
+  title: ALL ? 'The whole block on one arm: pages ' + FIRST + '–' + (FIRST + 8) : (FIRST + ONE) + ' on a human-style arm · ' + LESSONS[ONE].name,
+  sub: 'A shoulder–elbow–wrist arm on a seated body. Coloured rings are joints (arrow = + direction); red/green/blue arrows are the hand\'s own x/y/z. Drag to orbit, scroll to zoom, press Play to animate the step.',
+  view: '3d', orbit: { az: -1.15, el: .3, r: 3.7, tgt: [.45, 0, .85] },
+  legend: [['--d', '1 yaw'], ['--e', '2 elevation'], ['--b', '3 elbow'], ['--f', '4 wrist roll'], ['--bad', 'force'], ['--muted', 'vectors / readouts']],
+  controls: CTRLS,
+  buttons: [
+    { label: 'Hand on table', toggle: true, onclick: () => { S.tab = !S.tab; S.trail = []; syncUi(); SL.redraw(); } },
+    { label: 'Rotation', toggle: true, onclick: () => { S.mode = 0; syncUi(); SL.redraw(); } },
+    { label: 'Translation', toggle: true, onclick: () => { S.mode = 1; syncUi(); SL.redraw(); } },
+    { label: 'Screw', toggle: true, onclick: () => { S.mode = 2; syncUi(); SL.redraw(); } },
+  ],
+  steps: STEPS.map(s => [s.title, s.text]),
+  play: { tick(dt) { S.ph += dt * 1.3; const c = cur(), out = LESSONS[c.li].play(S.ph, c.k) || {}; Object.entries(out).forEach(([k, v]) => SL.setControl(k, Math.round(v))); } },
+  reset() { S.ph = 0; S.trail = []; CTRLS.forEach(c => SL.setControl(c.id, c.value)); apply(cur().set); syncUi(); },
+  onStep(i) { S.trail = []; apply(STEPS[i].set); syncUi(); },
+  draw(sc) { const c = cur(), s = st(), P = pose(s.q, S.tab && c.li === 3); LESSONS[c.li].draw(sc, P, s, c.k); },
+  math() { const c = cur(), s = st(), P = pose(s.q, S.tab && c.li === 3); return LESSONS[c.li].math(P, s, c.k); },
+  stats() { const c = cur(), P = pose(st().q, S.tab && c.li === 3); return `<span><b>q</b>(${P.q.map(x => f(x / D, 0) + '°').join(', ')})</span><span><b>hand p</b>${vec(P.hand)} m</span>` + (ALL ? `<span><b>page</b>${FIRST + c.li}</span>` : ''); },
+});
+apply(STEPS[0].set); syncUi(); SL.redraw();
+if (HS.step) SL.go(Math.min(STEPS.length - 1, +HS.step), false);
+if (HS.selftest) {                          // tests: render every step, both table states and motion modes
+  const bad = [];
+  STEPS.forEach((c, i) => (c.li === 3 ? [false, true] : [false]).forEach(tab => (c.li >= 7 ? [0, 1, 2] : [2]).forEach(mode => { try { S.tab = tab; S.mode = mode; SL.go(i, false); SL.cfg.play.tick(.4); SL.redraw(); } catch (e) { bad.push(i + ':' + e.message); } })));
+  const r = bad.length ? 'FAIL ' + bad.join(' | ') : 'OK ' + STEPS.length;
+  document.body.setAttribute('data-selftest', r); document.title = r;
+}
+window.ARM3D = { LESSONS, STEPS, pose, spatial };
+</script>
+</body></html>

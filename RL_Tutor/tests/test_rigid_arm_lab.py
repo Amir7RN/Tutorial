@@ -6,7 +6,7 @@ import unittest
 import numpy as np
 from PySide6.QtWidgets import QApplication
 
-from app.widgets.rigid_arm_lab import arm_pose, spatial_example, RigidArmLab, LAB_PAGES
+from app.widgets.rigid_arm_lab import arm_pose, spatial_example, LAB_PAGES
 
 
 class ArmLabTests(unittest.TestCase):
@@ -37,42 +37,58 @@ class ArmLabTests(unittest.TestCase):
             self.assertGreater(np.linalg.norm(moved[:3,3]-P[-1]), .01)
             np.testing.assert_allclose(Fb[:3], 0, atol=1e-14)
 
-    def test_all_capstone_steps_and_controls_render(self):
-        app = QApplication.instance() or QApplication([])
-        lab = RigidArmLab(capstone=True)
-        lab.resize(1100, 900)
-        lab.show()
-        for lesson in range(8):
-            lab.lesson.setCurrentIndex(lesson)
-            for index in (0, 1):
-                lab.constraint.setCurrentIndex(index)
-                for slider, _ in lab.sliders:
-                    slider.setValue(slider.minimum())
-                    slider.setValue(slider.maximum())
-            app.processEvents()
-            lab.cv.draw()
-            self.assertFalse(lab.cv.grab().isNull())
-        lab.reset()
-        lab.close()
-
     def test_only_requested_lessons_are_targeted(self):
         from app.pages import LESSON_CLASSES
-        self.assertEqual(tuple(p.__name__ for p in LESSON_CLASSES[113:121]), LAB_PAGES)
+        names = [p.__name__ for p in LESSON_CLASSES]
+        start = names.index(LAB_PAGES[0])
+        self.assertEqual(tuple(names[start:start + len(LAB_PAGES)]), LAB_PAGES)
+        self.assertEqual({LESSON_CLASSES[start + k].SECTION for k in range(len(LAB_PAGES))},
+                         {'C-Space & Rigid Motion'})
 
     def test_page_integration_and_summary(self):
         from app.pages import PAGE_CLASSES, LESSON_CLASSES
         app = QApplication.instance() or QApplication([])
-        page = LESSON_CLASSES[113]()
-        self.assertFalse(hasattr(page, 'lesson_animation'))
-        self.assertEqual(page.rigid_arm_lab.lesson.currentIndex(), 0)
-        page.close()
+        by_name = {c.__name__: c for c in LESSON_CLASSES}
+        first = by_name[LAB_PAGES[0]].NUM
+        for k, name in enumerate(LAB_PAGES):
+            page = by_name[name]()
+            self.assertFalse(hasattr(page, 'lesson_animation'))
+            self.assertEqual(page.rigid_arm_lab.lesson_index, k)
+            self.assertEqual(page.rigid_arm_lab.url.fragment(), f'lesson={k}&first={first}')
+            page.close()
         summary_type = next(c for c in PAGE_CLASSES if getattr(c, 'IS_SUMMARY', False)
-                            and c.SECTION == page.SECTION)
+                            and c.SECTION == 'C-Space & Rigid Motion')
         summary = summary_type()
-        self.assertEqual(summary.arm_capstone.lesson.count(), 8)
-        self.assertTrue(summary.arm_capstone.lesson.isEnabled())
+        self.assertEqual(summary.arm_capstone.lesson_index, 'all')
+        self.assertEqual(summary.recap_lab.url.fragment(), f'first={first}')
+        self.assertEqual(summary.summary_movies, [])
         summary.close()
         app.processEvents()
+
+
+@unittest.skipUnless(os.environ.get('RUN_BROWSER_TESTS'), 'set RUN_BROWSER_TESTS=1 (needs Chrome, ~2 min)')
+class ArmLabBrowserTests(unittest.TestCase):
+    """Render every step of the two web labs in headless Chrome; each page reports via data-selftest."""
+
+    def run_page(self, page, fragment):
+        import re, shutil, subprocess, tempfile
+        chrome = next((p for p in (shutil.which('chrome'), shutil.which('google-chrome'),
+                                   r'C:\Program Files\Google\Chrome\Application\chrome.exe') if p and os.path.exists(p)), None)
+        if chrome is None:
+            self.skipTest('Chrome not found')
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'app', 'assets', 'steplab', page)
+        url = 'file:///' + path.replace(os.sep, '/') + '#' + fragment
+        with tempfile.TemporaryDirectory() as prof:
+            dom = subprocess.run([chrome, '--headless=new', f'--user-data-dir={prof}', '--no-first-run',
+                                  '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--dump-dom', url],
+                                 capture_output=True, text=True, encoding='utf-8', timeout=240).stdout
+        return re.search(r'data-selftest="([^"]*)"', dom).group(1)
+
+    def test_every_arm_step_renders(self):
+        self.assertTrue(self.run_page('arm3d.html', 'lesson=all&selftest=1').startswith('OK'))
+
+    def test_every_summary_step_renders(self):
+        self.assertTrue(self.run_page('cspace_summary.html', 'selftest=1').startswith('OK'))
 
 
 if __name__ == '__main__':

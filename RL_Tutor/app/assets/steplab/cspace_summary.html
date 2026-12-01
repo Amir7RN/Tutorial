@@ -1,0 +1,139 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Summary: C-space and rigid motion</title>
+<link rel="stylesheet" href="steplab.css">
+<style>.view{min-height:470px;cursor:grab}</style>
+<script src="three.min.js"></script><script src="mr.js"></script><script src="steplab.js"></script>
+</head><body>
+<script>
+/* Section summary for pages 115-123: one worked example per step, each animated.
+   #first=N is the number of the first page of the section. Numbers match
+   app/pages/section_summaries.py RECAPS['C-Space & Rigid Motion']. */
+const f = SL.f, E = SL.eq, D = Math.PI / 180, GOLD = '#e5c07b';
+const HS = {}; location.hash.slice(1).split('&').forEach(kv => { const [k, v] = kv.split('='); if (k) HS[k] = v === undefined ? '1' : decodeURIComponent(v); });
+const P0 = +(HS.first || 115), pg = k => P0 + k;
+const T = () => SL.v.t / 100;                       // animation time 0…1
+const Rz = a => MR.expRot([0, 0, 1], a), vec = (v, d = 2) => SL.vs(v, d);
+const R90 = Rz(Math.PI / 2), W1 = [1, 0, 0];
+const trail = [];
+
+function wire(sc, geo, c, op = .2) { const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: sc.col(c), wireframe: true, transparent: true, opacity: op })); sc.dyn.add(m); return m; }
+function chain(sc, pts, c, r = .035) { for (let i = 0; i + 1 < pts.length; i++) sc.cyl(pts[i], pts[i + 1], r, c); pts.forEach((p, i) => sc.sphere(p, r * 1.6, i ? '--ink' : '--grey')); }
+function triad(sc, R, o, L, alpha) { ['#e05555', '#3fb950', '#4e8cff'].forEach((c, j) => sc.arrow(o, MR.scl(MR.col(R, j), L), alpha ? c + '' : c, 1, L * .22)); }
+function body(sc, Tm, c = '--a', op) { sc.box(Tm, [.36, .22, .12], c, op ? { opacity: op } : undefined); sc.frame(Tm, .3); }
+
+/* planar mechanisms drawn standing in the x–z plane */
+const plane = (u, v, x0, y0 = 0) => [x0 + u, y0, .05 + v];
+function fourBar(phi) {
+  const A = [0, 0], Dp = [1.2, 0], B = [.5 * Math.cos(phi), .5 * Math.sin(phi)], r1 = 1.0, r2 = .8;
+  const dx = Dp[0] - B[0], dy = Dp[1] - B[1], d = Math.hypot(dx, dy), a = (r1 * r1 - r2 * r2 + d * d) / (2 * d), h = Math.sqrt(Math.max(0, r1 * r1 - a * a));
+  const m = [B[0] + a * dx / d, B[1] + a * dy / d];
+  return [A, B, [m[0] - h * dy / d, m[1] + h * dx / d], Dp];
+}
+
+const STEPS = [
+  ['Count before you control', 'Grübler counts freedoms from links and joints. Planar 3R (left): 3(4 − 1 − 3) + 3 = 3. Four-bar (right): 3(4 − 1 − 4) + 4 = 1: one crank angle sets the whole loop. Stewart platform: 6(14 − 1 − 18) + 36 = 6. Press Play.', pg(1)],
+  ['Two revolute joints live on a torus', 'Each unlimited angle is a circle; two of them make a doughnut. The violet dot is (θ₁, θ₂) of the 2R arm. When θ₁ passes 180° the numbers jump to −180°, but the dot just keeps going round: angles wrap, and a planner must know it.', pg(1)],
+  ['Rotations are matrices, not angle triples', 'Turn the frame 90° about ẑ (Play). The new x arrow points along world y, the new y along −x: those arrows are the columns of R = [[0, −1, 0], [1, 0, 0], [0, 0, 1]]. RᵀR = I, det R = 1, and log R = (0, 0, π/2).', pg(4)],
+  ['Angular velocity is a null space', 'RᵀR = I is 6 rules on 9 numbers. Differentiate: every allowed Ṙ is [ω]R, 3 numbers. With R = Rot(ẑ, 90°) and ω_s = (1, 0, 0) (orange), each arrow tip moves at ω × (that arrow) (gold). In hand coordinates the same spin is ω_b = Rᵀω_s = (0, −1, 0).', pg(5)],
+  ['Store ω, not Ṙ', 'Freeze Ṙ = [ω_s]R and step for 1 s (Play): column 1 grows from (0, 1, 0) to (0, 1, 1), length 1.41 (grey). The true rotation (green) stays length 1. Integrate with R e^[ω_b]Δt, never R + ṘΔt.', pg(6)],
+  ['A twist is one screw', 'ω = (0, 0, 2) rad/s with the origin point moving at v = (1, 0, 0.5) m/s. The body rides one screw: axis through q = ω × v/|ω|² = (0, 0.5, 0) (gold), pitch h = ω·v/|ω|² = 0.25 m/rad. Points on the axis only slide: at q the velocity is (0, 0, 0.5).', pg(7)],
+  ['Power does not care about frames', 'A revolute joint about ẑ through q = (1, 0, 0) has S = (0, 0, 1, 0, −1, 0). A 4 N force pushes the link tip. Twists move frames with Ad_T, wrenches with Ad_Tᵀ, so VᵀF is one number in every frame: the seed of τ = JᵀF.', pg(8)],
+];
+
+SL.app({
+  title: 'Summary: C-space and rigid motion (pages ' + P0 + '–' + (P0 + 8) + ')',
+  sub: 'Each step is one worked checkpoint from the section, as a moving picture with its numbers. Press Play to run the animation; drag to orbit, scroll to zoom.',
+  view: '3d', orbit: { az: -1.1, el: .35, r: 3.9, tgt: [.3, 0, .55] },
+  legend: [['--a', 'body / link'], ['--b', 'ω (spin)'], ['--d', 'C-space point'], ['--bad', 'force'], ['--muted', 'paths and readouts']],
+  controls: [{ id: 't', label: 'animation time', min: 0, max: 100, value: 60, fmt: x => x + '%' }],
+  steps: STEPS.map(s => [s[0], s[1] + ' (Revisit page ' + s[2] + '.)']),
+  play: { tick(dt) { SL.setControl('t', (SL.v.t + dt * 25) % 100); } },
+  reset() { SL.setControl('t', 0); trail.length = 0; },
+  onStep() { trail.length = 0; },
+  draw(sc) {
+    const k = SL.st, t = T(); sc.grid(5, 20);
+    if (k === 0) {
+      const a = [40 + 30 * Math.sin(2 * Math.PI * t), 50 * Math.sin(2 * Math.PI * t + 1), -40 + 30 * Math.cos(2 * Math.PI * t)].map(x => x * D);
+      let p = [0, 0], c = 0; const pts = [p]; [.6, .5, .4].forEach((L, i) => { c += a[i]; p = [p[0] + L * Math.cos(c), p[1] + L * Math.sin(c)]; pts.push(p); });
+      chain(sc, pts.map(q => plane(q[0], q[1], -1.3)), '--a'); sc.label(plane(0, 1.6, -1.3), 'planar 3R: dof 3', '--a');
+      const fb = fourBar(2 * Math.PI * t); chain(sc, fb.map(q => plane(q[0], q[1], .6)), '--c'); sc.cyl(plane(0, 0, .6), plane(1.2, 0, .6), .02, '--grey'); sc.label(plane(.6, 1.6, .6), 'four-bar: dof 1', '--c');
+    } else if (k === 1) {
+      const q1 = (-170 + 340 * t) * D, q2 = 2 * Math.PI * t * 2, Lk = [.6, .45], O = [-1.4, 0, 0];
+      const e = [O[0] + Lk[0] * Math.cos(q1), O[1] + Lk[0] * Math.sin(q1), .1], h = [e[0] + Lk[1] * Math.cos(q1 + q2), e[1] + Lk[1] * Math.sin(q1 + q2), .1];
+      chain(sc, [[O[0], O[1], .1], e, h], '--a'); sc.label([O[0], O[1], .4], '2R arm (top view)', '--a');
+      const C = [.8, 0, .6], Rt = .55, rt = .2, tor = wire(sc, new THREE.TorusGeometry(Rt, rt, 18, 48), '--d', .22);
+      tor.position.copy(sc.V(C)); tor.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 1, 0));
+      const on = (u, v) => MR.add(C, [(Rt + rt * Math.cos(v)) * Math.cos(u), (Rt + rt * Math.cos(v)) * Math.sin(u), rt * Math.sin(v)]);
+      trail.push([q1, q2]); if (trail.length > 120) trail.shift(); sc.line(trail.map(([u, v]) => on(u, v)), '--d'); sc.sphere(on(q1, q2), .05, '--d');
+      sc.label(MR.add(C, [0, 0, .45]), 'T² = S¹ × S¹', '--d');
+    } else if (k === 2) {
+      const th = t * Math.PI / 2, R = Rz(th);
+      sc.frame(MR.eye(4), .9, '{s}'); body(sc, MR.makeT(R, [0, 0, .4]));
+      sc.line([...Array(31)].map((_, i) => MR.add([0, 0, .4], MR.scl([Math.cos(th * i / 30), Math.sin(th * i / 30), 0], .6))), GOLD);
+      sc.arrow([0, 0, .4], [0, 0, .7], GOLD, 1); sc.label([0, 0, 1.15], 'ẑ', GOLD);
+    } else if (k === 3) {
+      const o = [0, 0, .6]; triad(sc, R90, o, .7); body(sc, MR.makeT(R90, o), '--a', .35);
+      sc.arrow(o, MR.scl(W1, 1.0), '--b', 1); sc.label(MR.add(o, [1.05, 0, 0]), 'ω_s = (1, 0, 0)', '--b');
+      [0, 1, 2].forEach(j => { const c = MR.col(R90, j), tip = MR.add(o, MR.scl(c, .7)), v = MR.cross(W1, c); sc.arrow(tip, MR.scl(v, .35 * (.4 + .6 * t)), GOLD, 1, .06); });
+    } else if (k === 4) {
+      const o = [0, 0, .5], c1 = MR.col(R90, 0), Rd = MR.mul(MR.skew(W1), R90), drift = MR.add(c1, MR.scl(MR.col(Rd, 0), t)), true1 = MR.mv(MR.mul(MR.expRot(W1, t), R90), [1, 0, 0]);
+      sc.frame(MR.makeT(MR.eye(3), o), .35, '');
+      sc.arrow(o, drift, '--grey', 1); sc.label(MR.add(o, drift), 'R + Ṙt: |col 1| = ' + f(MR.norm(drift), 2), '--muted');
+      sc.arrow(o, true1, '--c', 1); sc.label(MR.add(o, MR.scl(true1, 1.08)), 'e^[ω]t R: |col 1| = 1.00', '--c');
+      sc.line([...Array(31)].map((_, i) => MR.add(o, MR.mv(MR.expRot(W1, i / 30), c1))), '--c', true);
+    } else if (k === 5) {
+      const V = [0, 0, 2, 1, 0, .5], th = t * 2.5, q = [0, .5, 0];
+      sc.line([[0, .5, -.05], [0, .5, 1.4]], GOLD); sc.label([0, .5, 1.45], 'screw axis through q', GOLD); sc.sphere([0, .5, .02], .04, GOLD);
+      const Sn = MR.scl(V, .5), T0 = MR.makeT(MR.eye(3), [0, 0, .1]), Tt = MR.mul(MR.expTwist(Sn, th), T0);   // unit screw, θ = |ω|t
+      sc.line([...Array(61)].map((_, i) => MR.pof(MR.mul(MR.expTwist(Sn, i / 60 * 2.5), T0))), '--muted', true);
+      body(sc, Tt); body(sc, T0, '--grey', .25);
+      const pA = MR.pof(Tt), vA = MR.add(V.slice(3), MR.cross(V.slice(0, 3), pA)); sc.arrow(pA, MR.scl(vA, .35), '--b', 1); sc.label(MR.add(pA, MR.scl(vA, .38)), 'v + ω × r', '--b');
+      const onAx = [0, .5, pA[2]], vq = MR.add(V.slice(3), MR.cross(V.slice(0, 3), onAx)); sc.arrow(onAx, MR.scl(vq, .8), GOLD, 1);
+    } else {
+      const th = (t - .5) * 1.6, q = [1, 0, 0], R = Rz(th), tip = MR.add(q, MR.mv(R, [.9, 0, 0])), Tb = MR.makeT(R, tip);
+      sc.line([[1, 0, -.05], [1, 0, 1.4]], GOLD); sc.label([1, 0, 1.45], 'S: ẑ through q = (1, 0, 0)', GOLD);
+      sc.cyl([1, 0, .15], MR.add(tip, [0, 0, .15]), .05, '--a'); sc.sphere([1, 0, .15], .08, '--grey');
+      sc.frame(MR.makeT(R, MR.add(tip, [0, 0, .15])), .3, '{b}'); sc.frame(MR.eye(4), .45, '{s}');
+      const fs = MR.mv(R, [0, 4, 0]); sc.arrow(MR.add(tip, [0, 0, .15]), MR.scl(fs, .12), '--bad', 1); sc.label(MR.add(tip, MR.add([0, 0, .2], MR.scl(fs, .13))), 'f = 4 N', '--bad');
+    }
+  },
+  math(k) {
+    const t = T();
+    if (k === 0) return `${E(`planar:  dof = 3(N − 1 − J) + Σfᵢ
+3R:       3(4 − 1 − 3) + 3 = 3
+four-bar: 3(4 − 1 − 4) + 4 = 1
+spatial:  dof = 6(N − 1 − J) + Σfᵢ
+Stewart:  6(14 − 1 − 18) + 36 = 6`)}<p>Grübler assumes the joint constraints are independent. A loop with special geometry can beat the count (the closed-chain page).</p>`;
+    if (k === 1) { const q1 = -170 + 340 * t; return `${E(`θ₁ (accumulated) = ${f(q1, 0)}°   principal = ${f(((q1 + 180) % 360 + 360) % 360 - 180, 0)}°
+C-space of 2R = S¹ × S¹ (torus), dimension 2`)}<p>Same dimension as a flat square, different shape: the square's opposite edges are glued.</p>`; }
+    if (k === 2) { const R = Rz(t * Math.PI / 2); return `${E(SL.mat(R, 3, 'R') + `
+θ = ${f(t * 90, 1)}°   det R = ${f(MR.det(R), 4)}
+log R = ${vec(MR.logRot(R), 3)}`)}<p>Euler angles (roll, pitch, yaw) lose a freedom at pitch ±90°; R and quaternions do not.</p>`; }
+    if (k === 3) { const Rd = MR.mul(MR.skew(W1), R90); return `${E(SL.mat(R90, 0, 'R') + `
+ω_s = (1, 0, 0)
+` + SL.mat(Rd, 0, 'Ṙ = [ω_s]R') + `
+ω_b = Rᵀω_s = ${vec(MR.mv(MR.T(R90), W1), 0)}`)}<p>A(R)·vec(Ṙ) = 0 has rank 6 on 9 unknowns: a 3-D null space, which is ω.</p>`; }
+    if (k === 4) { const Rd = MR.mul(MR.skew(W1), R90), c = MR.add(MR.col(R90, 0), MR.scl(MR.col(Rd, 0), t)); return `${E(`t = ${f(t, 2)} s
+R + Ṙt, column 1 = ${vec(c)}   |·| = ${f(MR.norm(c), 3)}
+e^[ω]t R, column 1 = ${vec(MR.mv(MR.mul(MR.expRot(W1, t), R90), [1, 0, 0]))}   |·| = 1.000`)}<p>Near pitch 89°, a 0.1 rad/s gyro reading needs Euler yaw and roll rates of 5.7 rad/s: rates divide by cos(pitch).</p>`; }
+    if (k === 5) { const w = [0, 0, 2], v = [1, 0, .5], n2 = 4; return `${E(`V = (ω, v) = (0, 0, 2, 1, 0, 0.5)
+q = ω × v / |ω|² = ${vec(MR.scl(MR.cross(w, v), 1 / n2))}
+h = ω·v / |ω|²   = ${f(MR.dot(w, v) / n2, 2)} m/rad
+velocity at q    = v + ω × q = ${vec(MR.add(v, MR.cross(w, [0, .5, 0])))}`)}<p>Every rigid-body velocity is a turn about one line plus a slide along it.</p>`; }
+    const th = (t - .5) * 1.6, R = Rz(th), tip = MR.add([1, 0, 0], MR.mv(R, [.9, 0, 0])), Tsb = MR.makeT(R, tip), Sv = [0, 0, 1, 0, -1, 0];
+    const fs = MR.mv(R, [0, 4, 0]), Fs = [...MR.cross(tip, fs), ...fs], Vb = MR.solve(MR.adj(Tsb), Sv), Fb = MR.mv(MR.T(MR.adj(Tsb)), Fs);
+    return `${E(`S_s = (0, 0, 1, 0, −1, 0)      θ = ${f(th / D, 0)}°
+F_s = (p × f, f) = (${Fs.map(x => f(x, 2)).join(', ')})
+V_b = [Ad_T]⁻¹S_s = (${Vb.map(x => f(x, 2)).join(', ')})
+F_b = [Ad_T]ᵀF_s  = (${Fb.map(x => f(x, 2)).join(', ')})
+S_sᵀF_s = ${f(MR.dot(Sv, Fs), 3)}   V_bᵀF_b = ${f(MR.dot(Vb, Fb), 3)}   (= τ, N·m)`)}<p>The joint torque is that power per unit joint rate: τ = SᵀF. Stack the columns and it is τ = JᵀF.</p>`;
+  },
+});
+if (HS.step) SL.go(Math.min(STEPS.length - 1, +HS.step), false);
+if (HS.selftest) {
+  const bad = []; STEPS.forEach((_, i) => [0, 37, 100].forEach(t => { try { SL.setControl('t', t); SL.go(i, false); SL.redraw(); } catch (e) { bad.push(i + ':' + e.message); } }));
+  const r = bad.length ? 'FAIL ' + bad.join(' | ') : 'OK ' + STEPS.length; document.body.setAttribute('data-selftest', r); document.title = r;
+}
+</script>
+</body></html>

@@ -129,9 +129,12 @@ class StepLab(Card):
     """Card holding one step lab in a QWebEngineView, with an open-in-browser link."""
 
     def __init__(self, html: str, title: str, height: int = 1000, parent=None,
-                 prefix: str = "Step through the idea · "):
+                 prefix: str = "Step through the idea · ", fragment: str = ""):
         super().__init__(prefix + title, parent)
         url = QUrl.fromLocalFile(lab_path(html))
+        if fragment:            # e.g. "lesson=3&first=115", read by the page's own script
+            url.setFragment(fragment)
+        self.url = url
         self.view = None
         QWebEngineView = None
         # QtWebEngine needs AA_ShareOpenGLContexts set before QApplication exists
