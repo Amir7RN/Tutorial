@@ -25,7 +25,10 @@ class LessonConnectionsTests(unittest.TestCase):
         summaries=[c for c in PAGE_CLASSES if getattr(c,'IS_SUMMARY',False)]
         # sections marked NO_RECAP (the C++ chapter) carry their own tracker and drill instead
         recapped={c.SECTION for c in LESSON_CLASSES if not getattr(c,'NO_RECAP',False)}
-        self.assertEqual(len(PAGE_CLASSES),len(LESSON_CLASSES)+len(recapped))
+        # unnumbered primers (NUM 0, not summaries) sit between lessons, e.g. the GP primer after 109
+        primers=[c for c in PAGE_CLASSES if c.NUM==0 and not getattr(c,'IS_SUMMARY',False)]
+        self.assertEqual([c.__name__ for c in primers],['GPRegressionPage'])
+        self.assertEqual(len(PAGE_CLASSES),len(LESSON_CLASSES)+len(recapped)+len(primers))
         self.assertEqual({c.SECTION for c in summaries},set(RECAPS))
         for i,c in enumerate(PAGE_CLASSES):
             if getattr(c,'IS_SUMMARY',False):

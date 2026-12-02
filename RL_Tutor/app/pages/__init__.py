@@ -516,3 +516,9 @@ from ..lesson_connections import resolve_connections
 CONNECTIONS = resolve_connections(LESSON_CLASSES)
 from .section_summaries import with_summaries
 PAGE_CLASSES = with_summaries(LESSON_CLASSES)
+
+# Unnumbered primers sit in the sidebar after a given lesson without taking a
+# number, so no later page (or the many references to it) is renumbered.
+from .gp_regression import GPRegressionPage
+GPRegressionPage.NUM = 0
+PAGE_CLASSES.insert(PAGE_CLASSES.index(FaultDetectionPage) + 1, GPRegressionPage)

@@ -83,6 +83,7 @@ STEP_LABS = {
     "FaultPlantPage": ("fault_plant.html", "robust load in, sensitive velocity out"),
     "FaultFSMPage": ("fault_fsm.html", "a misclassified impedance set, and the torque gap"),
     "FaultDetectionPage": ("fault_detection.html", "residual, moving threshold, persistence, and the k trade"),
+    "GPRegressionPage": ("gp_regression.html", "prior, posterior, marginal likelihood, cost"),
     "FaultStabilityPage": ("fault_stability.html", "an additive layer whose model bias cancels"),
     "FaultCompensationPage": ("fault_compensation.html", "momentum deviation in, proportional torque out"),
     "FaultEstimationPage": ("fault_estimation.html", "a GP's variance is the threshold"),

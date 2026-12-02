@@ -1,0 +1,169 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gaussian process regression</title>
+<link rel="stylesheet" href="steplab.css">
+<script src="nn.js"></script><script src="steplab.js"></script>
+</head><body>
+<script>
+/* Gaussian process regression step by step. Same data, kernel and formulas as
+   ctrlcore/gp.py (tests/test_gp.py checks the Python side). */
+const f = SL.f, E = SL.eq, ul = SL.ul;
+const truth = x => Math.sin(x) + .4 * Math.sin(2.7 * x + .5) + .05 * x;
+const st = () => { const v = SL.v; return { ell: v.ell / 100, sf: v.sf / 100, sn: v.sn / 100, n: v.n, m: v.m, p: v.p, k: v.k / 10 }; };
+
+/* ---------- data: noisy samples with a gap at 5.5..7.5 ---------- */
+const POOL = (() => { const r = NN.rng(4), xs = []; while (xs.length < 80) { const x = 10 * r(); if (x < 5.5 || x > 7.5) xs.push(x); } return xs.map(x => [x, truth(x) + .15 * NN.gauss(r)]); })();
+const data = n => POOL.slice(0, n).sort((a, b) => a[0] - b[0]);
+
+/* ---------- linear algebra (n ≤ 60, so plain loops are fine) ---------- */
+const chol = A => { const n = A.length, L = A.map(() => new Array(n).fill(0));
+  for (let j = 0; j < n; j++) { let s = A[j][j]; for (let k = 0; k < j; k++) s -= L[j][k] ** 2; if (s <= 0) s = 1e-12; L[j][j] = Math.sqrt(s);
+    for (let i = j + 1; i < n; i++) { let t = A[i][j]; for (let k = 0; k < j; k++) t -= L[i][k] * L[j][k]; L[i][j] = t / L[j][j]; } } return L; };
+const fwd = (L, b) => { const n = L.length, z = b.slice(); for (let i = 0; i < n; i++) { for (let k = 0; k < i; k++) z[i] -= L[i][k] * z[k]; z[i] /= L[i][i]; } return z; };
+const bwd = (L, b) => { const n = L.length, z = b.slice(); for (let i = n - 1; i >= 0; i--) { for (let k = i + 1; k < n; k++) z[i] -= L[k][i] * z[k]; z[i] /= L[i][i]; } return z; };
+const solve = (L, b) => bwd(L, fwd(L, b));
+
+const kf = (a, b, s) => s.sf * s.sf * Math.exp(-.5 * (a - b) ** 2 / (s.ell * s.ell));
+function gpFit(D, s) {
+  const X = D.map(d => d[0]), Y = D.map(d => d[1]), n = X.length;
+  const K = X.map((a, i) => X.map((b, j) => kf(a, b, s) + (i === j ? s.sn * s.sn : 0))), L = chol(K), al = solve(L, Y);
+  const fit = -.5 * Y.reduce((a, y, i) => a + y * al[i], 0), cx = -L.reduce((a, r, i) => a + Math.log(r[i]), 0), cst = -.5 * n * Math.log(2 * Math.PI);
+  return { X, Y, L, al, n, lml: fit + cx + cst, fit, cx, cst,
+    pred: x => { const ks = X.map(a => kf(x, a, s)), m = ks.reduce((a, k, i) => a + k * al[i], 0), v = fwd(L, ks); return [m, Math.max(1e-12, s.sf * s.sf - v.reduce((a, q) => a + q * q, 0))]; } };
+}
+function fitc(D, s) {                               // sparse GP with m inducing inputs (FITC)
+  const X = D.map(d => d[0]), Y = D.map(d => d[1]), Z = [...Array(s.m)].map((_, i) => s.m === 1 ? 5 : 10 * i / (s.m - 1)), m = Z.length;
+  const Kmm = Z.map((a, i) => Z.map((b, j) => kf(a, b, s) + (i === j ? 1e-8 : 0))), Lm = chol(Kmm);
+  const Kmn = Z.map(a => X.map(b => kf(a, b, s))), V = X.map((_, j) => fwd(Lm, Kmn.map(r => r[j])));
+  const lam = V.map(v => Math.max(1e-12, s.sf * s.sf - v.reduce((a, q) => a + q * q, 0) + s.sn * s.sn));
+  const B = Z.map((_, i) => Z.map((_, j) => Kmm[i][j] + X.reduce((a, _, t) => a + Kmn[i][t] * Kmn[j][t] / lam[t], 0))), LB = chol(B);
+  const c = solve(LB, Z.map((_, i) => X.reduce((a, _, t) => a + Kmn[i][t] * Y[t] / lam[t], 0)));
+  return { Z, pred: x => { const ks = Z.map(z => kf(x, z, s)), mu = ks.reduce((a, k, i) => a + k * c[i], 0), vs = fwd(Lm, ks), ws = fwd(LB, ks);
+    return [mu, Math.max(1e-12, s.sf * s.sf - vs.reduce((a, q) => a + q * q, 0) + ws.reduce((a, q) => a + q * q, 0))]; } };
+}
+function samples(s, D, nS, seed) {                  // prior (D empty) or posterior function draws on a grid
+  const G = [...Array(70)].map((_, i) => -.5 + 11 * i / 69);
+  let mu = G.map(() => 0), C = G.map(a => G.map(b => kf(a, b, s)));
+  if (D.length) { const g = gpFit(D, s), Vs = G.map(x => fwd(g.L, g.X.map(a => kf(x, a, s))));
+    mu = G.map(x => g.pred(x)[0]); C = G.map((a, i) => G.map((b, j) => C[i][j] - Vs[i].reduce((t, q, k) => t + q * Vs[j][k], 0))); }
+  const L = chol(C.map((r, i) => r.map((x, j) => x + (i === j ? 1e-6 * s.sf * s.sf : 0)))), r = NN.rng(seed);
+  return [...Array(nS)].map(() => { const z = G.map(() => NN.gauss(r)); return G.map((x, i) => [x, mu[i] + L[i].reduce((a, l, k) => a + l * z[k], 0)]); });
+}
+function linfit(D, p) {                             // least squares in features 1, x, ..., x^p (x scaled to [0,1])
+  const ph = x => [...Array(p + 1)].map((_, k) => (x / 10) ** k), P = D.map(d => ph(d[0])), Y = D.map(d => d[1]);
+  const A = P[0].map((_, i) => P[0].map((_, j) => P.reduce((a, r) => a + r[i] * r[j], 0) + (i === j ? 1e-9 : 0))), b = P[0].map((_, i) => P.reduce((a, r, t) => a + r[i] * Y[t], 0));
+  const w = solve(chol(A), b), res = D.map((d, t) => d[1] - P[t].reduce((a, q, k) => a + q * w[k], 0)), s2 = res.reduce((a, e) => a + e * e, 0) / Math.max(1, D.length - p - 1);
+  return { w, s: Math.sqrt(s2), pred: x => ph(x).reduce((a, q, k) => a + q * w[k], 0) };
+}
+const GRID = [...Array(161)].map((_, i) => -.5 + 11 * i / 160);
+const band = (P, pr, cl, k = 2) => { const up = GRID.map(x => { const [m, v] = pr(x); return [x, m + k * Math.sqrt(v)]; }), dn = GRID.map(x => { const [m, v] = pr(x); return [x, m - k * Math.sqrt(v)]; }).reverse(); P.poly([...up, ...dn], null, 0, null, cl, true); };
+const curve = (P, fn, cl, w = 2.5, dash) => P.poly(GRID.map(x => [x, fn(x)]), cl, w, dash);
+
+const STEPS = [
+  ['The job', 'You have n noisy measurements (dots) of an unknown smooth function and must predict it anywhere, including in the gap where there is no data, and say how sure you are. The dashed curve is the hidden truth, shown only so you can judge.'],
+  ['Linear regression: pick features, fit weights', 'Choose features φ(x) = (1, x, …, xᵖ) and fit y ≈ φ(x)ᵀw by least squares: w = (ΦᵀΦ)⁻¹Φᵀy. "Linear" means linear in w, not a straight line. The model has p + 1 numbers, fixed before seeing data; its error band has the same width everywhere, even in the gap. Try p = 1 … 9.'],
+  ['A GP: a prior over whole functions', 'Instead of weights, say how outputs relate: k(x, x′) = σ_f² exp(−(x − x′)²/2ℓ²) is the covariance of f(x) and f(x′). Close inputs → strongly correlated outputs. Before any data, these are three random functions the kernel believes in. ℓ sets how far apart wiggles are; σ_f how big.'],
+  ['Condition on one point', 'Tell the GP one measurement. Every sampled function now passes near it, and the band pinches there: a Gaussian conditioned on part of itself is still Gaussian, with a smaller variance. Far from the point (more than a few ℓ) nothing changed.'],
+  ['Condition on all n points: the posterior', 'Mean μ(x*) = k*ᵀ(K + σ_n²I)⁻¹y. Variance σ²(x*) = k(x*, x*) − k*ᵀ(K + σ_n²I)⁻¹k*. The mean is a weighted sum of n kernel bumps, one per data point: the model grows with the data (non-parametric). The band is narrow where data is dense and opens in the gap.'],
+  ['Hyperparameters change the story', 'ℓ too short: the mean chases noise and the band balloons between points. ℓ too long: the mean is too stiff to follow the signal. σ_n large: the GP explains everything as noise and smooths heavily. Three numbers, one model; move them.'],
+  ['Training = maximise the marginal likelihood', 'GPs train the 3 hyperparameters, not the weights. log p(y|θ) = −½yᵀK⁻¹y − ½log|K| − (n/2)log 2π: a data-fit term plus an automatic complexity penalty (Occam\'s razor). The lower curve is log p versus ℓ; the dot is your ℓ. Gradient ascent (or L-BFGS) climbs it, with restarts.'],
+  ['Cost: one n × n Cholesky', 'Training factorises K once: O(n³) time, O(n²) memory. Prediction: mean O(n), variance O(n²) per point. Doubling the data makes training 8× slower. Sparse GPs replace n with m ≪ n inducing points (triangles): O(nm²) training, O(m²) per variance. Slide m: the dashed sparse mean approaches the exact one.'],
+  ['What the knee detector does with it', 'Train once offline on normal walking; online only predict. The mean μ is the nominal signal; the band |μ| + kσ (orange) is the threshold T_vel. A residual outside it is "not normal". The threshold widens exactly where normal behaviour is less certain.'],
+];
+
+SL.app({
+  title: 'Gaussian process regression: how it works, how it trains, what it costs',
+  sub: 'A Gaussian process predicts a function with a mean AND an error bar, learns from data without choosing a feature list, and trains only three numbers. Its price is an n × n matrix. Step through, and move the sliders.',
+  view: '2d',
+  legend: [['--a', 'GP mean / band (±2σ)'], ['--b', 'linear regression'], ['--grey', 'hidden truth'], ['--d', 'function samples'], ['--e', 'sparse GP']],
+  controls: [
+    { id: 'ell', label: 'lengthscale ℓ', min: 10, max: 400, value: 100, fmt: x => f(x / 100, 2) },
+    { id: 'sf', label: 'signal std σ_f', min: 20, max: 250, value: 100, fmt: x => f(x / 100, 2) },
+    { id: 'sn', label: 'noise std σ_n', min: 1, max: 100, value: 15, fmt: x => f(x / 100, 2) },
+    { id: 'n', label: 'data points n', min: 2, max: 60, value: 25, fmt: x => x },
+    { id: 'p', label: 'linear degree p', min: 0, max: 9, value: 1, fmt: x => x },
+    { id: 'm', label: 'inducing points m', min: 2, max: 25, value: 6, fmt: x => x },
+    { id: 'k', label: 'threshold k', min: 5, max: 40, value: 20, fmt: x => f(x / 10, 1) },
+  ],
+  steps: STEPS,
+  buttons: [{ label: 'Fit ℓ, σ_f, σ_n (climb log p)', onclick: () => { train(); SL.redraw(); } }],
+  draw(Pl) {
+    const s = st(), S = SL.st, D = data(S === 3 ? 1 : s.n), lower = S === 6 || S === 7;
+    const P = Pl.panel(0, 0, 1, lower ? .64 : 1, [-.5, 10.5, -2.6, 2.6], false);
+    P.frame(['data', 'linear regression, degree ' + s.p, 'prior samples', 'posterior after 1 point', 'posterior after n points', 'posterior: move ℓ, σ_f, σ_n', 'posterior', 'exact (solid) vs sparse (dashed)', 'nominal band for detection'][S]);
+    P.clip(() => {
+      P.axes('--line'); P.poly([[5.5, -2.6], [7.5, -2.6], [7.5, 2.6], [5.5, 2.6]], null, 0, null, '--grey', true);
+      curve(P, truth, '--grey', 1.5, [6, 5]);
+      if (S === 1) { const L = linfit(D, s.p); band(P, x => [L.pred(x), L.s * L.s], '--b'); curve(P, L.pred, '--b', 2.5); }
+      if (S === 2) samples(s, [], 3, 7).forEach(sm => P.poly(sm, '--d', 1.8));
+      if (S >= 3 && S !== 8) { const g = gpFit(D, s); band(P, g.pred, '--a'); if (S <= 4) samples(s, D, 3, 11).forEach(sm => P.poly(sm, '--d', 1.2)); curve(P, x => g.pred(x)[0], '--a', 2.8); }
+      if (S === 7) { const sp = fitc(D, s); curve(P, x => sp.pred(x)[0], '--e', 2.2, [7, 5]); sp.Z.forEach(z => { const y = -2.45; P.poly([[z - .12, y], [z + .12, y], [z, y + .22]], '--e', 1.5, null, '--e', true); }); }
+      if (S === 8) { const g = gpFit(D, s); const pr = x => g.pred(x); P.poly([...GRID.map(x => { const [m, v] = pr(x); return [x, m + s.k * Math.sqrt(v + s.sn * s.sn)]; }), ...GRID.map(x => { const [m, v] = pr(x); return [x, m - s.k * Math.sqrt(v + s.sn * s.sn)]; }).reverse()], '--b', 1.5, null, '--b', true); curve(P, x => pr(x)[0], '--a', 2.8);
+        const r = NN.rng(3); for (let x = 0; x < 10; x += .25) { const fault = x > 8 && x < 9.2 ? 1.3 * Math.sin((x - 8) / 1.2 * Math.PI) : 0; P.dot([x, truth(x) + .15 * NN.gauss(r) + fault], 3, fault ? '--bad' : '--ink'); } }
+      if (S !== 8) D.forEach(d => P.dot(d, 4.5, '--ink'));
+    });
+    P.text([6.5, 2.35], 'no data', '--muted', 0, 0, { align: 'center', size: 12 });
+    if (S === 6) {
+      const ells = [...Array(46)].map((_, i) => .1 * Math.pow(60, i / 45)), vals = ells.map(l => gpFit(D, { ...s, ell: l }).lml), lo = Math.min(...vals), hi = Math.max(...vals);
+      const Q = Pl.panel(0, .67, 1, .33, [Math.log10(.1), Math.log10(6), lo - .05 * (hi - lo + 1), hi + .1 * (hi - lo + 1)], false);
+      Q.series([{ pts: ells.map((l, i) => [Math.log10(l), vals[i]]), cl: '--a', label: 'log p(y | ℓ) with σ_f, σ_n fixed' }], { title: 'marginal likelihood vs lengthscale (log axis)', yl: 'log p' });
+      Q.dot([Math.log10(s.ell), gpFit(D, s).lml], 6, '--b'); const ib = vals.indexOf(hi); Q.dot([Math.log10(ells[ib]), hi], 5, '--c', true);
+      Q.text([Math.log10(ells[ib]), hi], 'best ℓ ≈ ' + f(ells[ib], 2), '--c', 8, -4, { size: 12 });
+    }
+    if (S === 7) {
+      const ns = [...Array(30)].map((_, i) => Math.pow(10, 1 + 4 * i / 29)), mm = Math.max(s.m, 2);
+      const Q = Pl.panel(0, .67, 1, .33, [1, 5, 0, 15], false);
+      Q.series([{ pts: ns.map(n => [Math.log10(n), Math.log10(n ** 3 / 3)]), cl: '--a', label: 'exact: n³/3' }, { pts: ns.map(n => [Math.log10(n), Math.log10(n * mm * mm)]), cl: '--e', label: 'sparse: n·m² (m = ' + mm + ')' }, { pts: ns.map(n => [Math.log10(n), 9]), cl: '--grey', dash: [4, 4], label: '10⁹ flop ≈ 0.1–1 s on one core' }], { title: 'training cost vs n = 10 … 100 000 (log–log)', yl: 'log₁₀ flops' });
+    }
+  },
+  math(S) {
+    const s = st(), D = data(S === 3 ? 1 : s.n);
+    if (S === 0) return `${E(`data: n = ${s.n} pairs (xᵢ, yᵢ),   yᵢ = f(xᵢ) + εᵢ,   εᵢ ~ N(0, σ²)
+goal: f(x*) for any x*, with an error bar`)}<p>Regression = learn a map from inputs to outputs. Two families: <b>parametric</b> (fix a formula with p weights, fit them) and <b>non-parametric</b> (let the data itself define the function, the GP).</p>`;
+    if (S === 1) { const L = linfit(D, s.p); return `${E(`φ(x) = (1, x, …, x^${s.p})        p + 1 = ${s.p + 1} weights
+w = (ΦᵀΦ)⁻¹ Φᵀ y = (${L.w.map(x => f(x, 2)).join(', ')})
+residual std = ${f(L.s, 3)}   (noise is 0.15)
+cost: O(n p² + p³) train, O(p) per prediction`)}<p>Fast and cheap, and it never grows with n. But you must <b>guess the features</b>: too few and it cannot bend, too many and it oscillates (try p = 9). The plain band ±2·residual std ignores where data is missing. Bayesian linear regression fixes the band; it is exactly a GP with kernel k = φ(x)ᵀΣφ(x′).</p>`; }
+    if (S === 2) return `${E(`f ~ GP(0, k)      k(x, x′) = σ_f² exp(−(x − x′)² / 2ℓ²)
+any finite set: (f(x₁), …, f(x_N)) ~ N(0, K),  K_ij = k(xᵢ, xⱼ)
+ℓ = ${f(s.ell, 2)}    σ_f = ${f(s.sf, 2)}`)}<p>That is the whole definition: a GP is a distribution over functions such that any finite list of values is jointly Gaussian. The kernel is the modelling choice: RBF (very smooth), Matérn 3/2 (rougher, good for real sensors), periodic (a gait cycle), linear (straight lines = linear regression), and sums or products of these.</p>`;
+    if (S === 3 || S === 4) { const g = gpFit(D, s), [m, v] = g.pred(6.5), [m2, v2] = g.pred(D[0][0]); return `${E(`[ y  ]     ( [ K + σ_n²I   k* ] )
+[ f* ] ~ N ( [ k*ᵀ    k(x*,x*)] )
+μ(x*)  = k*ᵀ (K + σ_n²I)⁻¹ y
+σ²(x*) = k(x*,x*) − k*ᵀ (K + σ_n²I)⁻¹ k*
+at x* = ${f(D[0][0], 2)} (on data): μ = ${f(m2, 2)}, σ = ${f(Math.sqrt(v2), 3)}
+at x* = 6.50 (gap):     μ = ${f(m, 2)}, σ = ${f(Math.sqrt(v), 3)}`)}<p>Conditioning a joint Gaussian: the Schur complement. Note the variance formula never uses y: <b>where</b> you measured decides the error bar, not <b>what</b> you measured. That is why it is honest in the gap and why it cannot detect a model that is confidently wrong.</p>`; }
+    if (S === 5) { const g = gpFit(D, s), resid = Math.sqrt(D.reduce((a, d) => a + (d[1] - g.pred(d[0])[0]) ** 2, 0) / D.length); return `${E(`ℓ = ${f(s.ell, 2)}   σ_f = ${f(s.sf, 2)}   σ_n = ${f(s.sn, 2)}
+training RMS error = ${f(resid, 3)}
+log p(y | θ) = ${f(g.lml, 2)}`)}<p>Low training error is not the goal: ℓ = 0.1 fits the dots almost exactly and predicts nonsense between them. Judge a setting by the marginal likelihood (next step) or by held-out error.</p>`; }
+    if (S === 6) { const g = gpFit(D, s); return `${E(`log p(y|θ) = −½ yᵀK⁻¹y  − ½ log|K|  − (n/2) log 2π
+           = ${f(g.fit, 2)}  ${g.cx >= 0 ? '+' : '−'} ${f(Math.abs(g.cx), 2)}  − ${f(-g.cst, 2)}  = ${f(g.lml, 2)}
+             data fit   complexity  constant
+∂/∂θⱼ = ½ tr( (ααᵀ − K⁻¹) ∂K/∂θⱼ ),   α = K⁻¹y`)}<p>Methodology: (1) subtract a mean (or model it), scale inputs; (2) choose a kernel; (3) maximise log p over θ in log space with a gradient method, from several starts (the surface has local maxima: "all noise" vs "wiggly"); (4) check on held-out data; (5) freeze θ, store α and the Cholesky factor L. Press the button to run it here.</p>`; }
+    if (S === 7) { const n = s.n, m = s.m; return `${E(`              exact GP           sparse (FITC), m inducing
+train         O(n³)  = ${(n ** 3 / 3).toExponential(1)}     O(n m²) = ${(n * m * m).toExponential(1)}
+memory        O(n²)              O(n m)
+mean / point  O(n)               O(m)
+var  / point  O(n²)              O(m²)
+n = 10 000:   ~3·10¹¹ flop, 800 MB for K (float64)`)}<p>Rules of thumb: exact GPs are comfortable up to a few thousand points on a laptop, painful past ~20 000. Beyond that use inducing points (FITC, VFE/SVGP), structure (Kronecker, Toeplitz on a grid), random features, or local GPs. In a 1 ms real-time loop, only prediction runs: a mean is a dot product of length n (or m) with precomputed α, so keep n or m small and precompute everything.</p>`; }
+    const g = gpFit(D, s), [m, v] = g.pred(8.5); return `${E(`offline: fit θ on normal data, store α, L
+online:  μ = k*ᵀα,  σ² = k(x*,x*) − |L⁻¹k*|² + σ_n²
+T(x*) = |μ| + k σ   (k = ${f(s.k, 1)});   at x* = 8.5: μ = ${f(m, 2)}, σ = ${f(Math.sqrt(v + s.sn * s.sn), 3)}`)}<p>Red dots are a simulated fault leaving the band. Larger k: fewer false alarms, later detection. The paper used sparse GPs with FITC so the online prediction fits inside the 1 ms task.</p>`;
+  },
+});
+function train() {                                   // gradient ascent on log p in log space (finite-difference gradient)
+  const D = data(SL.v.n); let th = [Math.log(SL.v.ell / 100), Math.log(SL.v.sf / 100), Math.log(SL.v.sn / 100)];
+  const L = t => { const s = { ell: Math.exp(t[0]), sf: Math.exp(t[1]), sn: Math.max(.01, Math.exp(t[2])) }; return gpFit(D, s).lml; };
+  for (let it = 0; it < 150; it++) { const g = th.map((_, j) => { const a = th.slice(), b = th.slice(); a[j] += 1e-4; b[j] -= 1e-4; return (L(a) - L(b)) / 2e-4; });
+    const nrm = Math.hypot(...g) || 1; th = th.map((t, j) => t + .08 * g[j] / Math.max(1, nrm)); }
+  SL.setControl('ell', Math.round(Math.min(400, Math.max(10, 100 * Math.exp(th[0])))));
+  SL.setControl('sf', Math.round(Math.min(250, Math.max(20, 100 * Math.exp(th[1])))));
+  SL.setControl('sn', Math.round(Math.min(100, Math.max(1, 100 * Math.exp(th[2])))));
+}
+const HS = {}; location.hash.slice(1).split('&').forEach(kv => { const [k, v] = kv.split('='); if (k) HS[k] = v || '1'; });
+if (HS.step) SL.go(+HS.step, false);
+if (HS.selftest) { const bad = []; STEPS.forEach((_, i) => { try { SL.go(i, false); SL.redraw(); } catch (e) { bad.push(i + ':' + e.message); } });
+  try { train(); SL.redraw(); } catch (e) { bad.push('train:' + e.message); }
+  const r = bad.length ? 'FAIL ' + bad.join(' | ') : 'OK ' + STEPS.length + ' ell=' + SL.v.ell + ' sn=' + SL.v.sn; document.body.setAttribute('data-selftest', r); }
+</script>
+</body></html>
