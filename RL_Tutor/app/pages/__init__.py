@@ -525,3 +525,7 @@ PAGE_CLASSES.insert(PAGE_CLASSES.index(FaultDetectionPage) + 1, GPRegressionPage
 from .rnea_explained import NewtonEulerExplainedPage
 NewtonEulerExplainedPage.NUM = 0
 PAGE_CLASSES.insert(PAGE_CLASSES.index(NewtonEulerPage) + 1, NewtonEulerExplainedPage)
+from .explorer_labs import ForwardKinematicsExplainedPage, TaskSpaceExplainedPage
+for _lab, _after in ((ForwardKinematicsExplainedPage, PoEPage), (TaskSpaceExplainedPage, TaskDynamicsPage)):
+    _lab.NUM = 0
+    PAGE_CLASSES.insert(PAGE_CLASSES.index(_after) + 1, _lab)

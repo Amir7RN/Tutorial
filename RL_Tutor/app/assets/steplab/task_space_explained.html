@@ -1,0 +1,296 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Task Space, Kinematics and Dynamics, Every Line</title>
+<link rel="stylesheet" href="steplab.css">
+<script src="mr.js"></script><script src="steplab.js"></script>
+<style>
+table.d{border-collapse:collapse;font-size:.82rem;margin:4px 0 9px;width:100%}
+table.d td,table.d th{border-bottom:1px solid var(--line);padding:3px 6px;text-align:left;vertical-align:top}
+table.d th{color:var(--muted)}
+.box{border-left:3px solid var(--a);padding:2px 0 2px 9px;margin:4px 0 9px}
+.warn{border-left:3px solid var(--b);padding:2px 0 2px 9px;margin:4px 0 9px}
+.steps{gap:2px}.step{padding:2px 8px}.step b{font-size:.82rem}.step .t{font-size:.82rem}
+</style>
+</head><body>
+<script>
+/* Task space, slowly: first kinematics (x, ẋ = Jθ̇, ẍ = Jθ̈ + J̇θ̇, τ = JᵀF), then dynamics
+   (F = Λẍ + μ + p), every line derived, on a planar 2R arm of uniform rods (the first two
+   links of the Newton–Euler lab's arm). Joint-space M, c, g come from the planar RNEA in mr.js. */
+const arm = MR.arm({ L: [1, .8], m: [2, 1.5] });
+const L = arm.L, f = SL.f, vs = SL.vs, E = SL.eq, ul = SL.ul, mat = SL.mat;
+const S2 = [MR.screw([0, 0, 1], [0, 0, 0]), MR.screw([0, 0, 1], [L[0], 0, 0])];     // space screw axes (page 124)
+const st = () => {
+  const v = SL.v, q = [v.q1, v.q2].map(x => x * Math.PI / 180), qd = [v.d1 / 10, v.d2 / 10];
+  const xdd = [v.ax / 10, v.ay / 10], phi = v.phi * Math.PI / 180, u = [Math.cos(phi), Math.sin(phi)], F = MR.scl(u, v.F);
+  const P = MR.points(L, q), x = P[2], J = MR.tipJac(L, q), detJ = MR.det(J), ok = Math.abs(detJ) > 2e-3;
+  const xd = MR.mv(J, qd), Jdq = MR.JdotQd(L, q, qd);
+  const w1 = qd[0], w2 = qd[0] + qd[1], l1 = MR.sub(P[1], P[0]), l2 = MR.sub(P[2], P[1]);
+  const Jdq2 = MR.add(MR.scl(l1, -w1 * w1), MR.scl(l2, -w2 * w2));                   // analytic J̇θ̇
+  const M = MR.massMatrix(arm, q), Mi = MR.inv(M), g = MR.gravityVec(arm, q), c = MR.cVec(arm, q, qd);
+  const Li = MR.mul(MR.mul(J, Mi), MR.T(J));
+  let Lam = null, Jbar = null, mu = null, p = null, Jinv = null;
+  if (ok) { Lam = MR.inv(Li); Jbar = MR.mul(MR.mul(Mi, MR.T(J)), Lam); Jinv = MR.inv(J);
+    mu = MR.sub(MR.mv(MR.T(Jbar), c), MR.mv(Lam, Jdq)); p = MR.mv(MR.T(Jbar), g); }
+  return { q, qd, xdd, phi, u, F, P, x, J, detJ, ok, xd, Jdq, Jdq2, l1, l2, w1, w2, M, Mi, g, c, Li, Lam, Jbar, mu, p, Jinv };
+};
+const tbl = (head, rows) => `<table class="d"><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;
+const P_ = s => `<p>${s}</p>`, BOX = s => `<div class="box">${s}</div>`, WARN = s => `<div class="warn">${s}</div>`;
+const m2 = (A, n, d = 3) => mat(A, d, n);
+const sing = s => WARN(`<b>det J = ${f(s.detJ, 4)}: (almost) singular.</b> Move the elbow away from 0° or 180° to see the task-space numbers.`);
+
+const steps = [
+  ['Dictionary: joint space vs task space', 'Two ways to describe the same arm: by its joint angles θ, or by where the hand is, x. Every symbol on this page and where it came from.'],
+  ['Position: x = f(θ)', 'Task coordinates are what you care about: the hand position. It is the p column of the forward-kinematics T(θ).'],
+  ['Velocity: ẋ = J(θ) θ̇', 'Differentiate x(θ(t)) with the chain rule. Column i of J = hand velocity when only joint i turns at 1 rad/s. Bridge to the space Jacobian of page 125.'],
+  ['Acceleration: ẍ = J θ̈ + J̇ θ̇', 'Differentiate again with the product rule. The new term J̇θ̇ is the hand’s centripetal acceleration: it exists even with θ̈ = 0.'],
+  ['Going back: θ̇ = J⁻¹ẋ, θ̈ = J⁻¹(ẍ − J̇θ̇)', 'Invert the two lines to turn a hand motion into joint motion. Possible only while det J ≠ 0.'],
+  ['Forces: τ = Jᵀ F', 'A force at the hand becomes joint torques. Derived from power, the same argument as page 127.'],
+  ['Joint-space dynamics: M θ̈ + c + g = τ', 'The equation of chapter 8, with live M, c and g for this arm, and what each entry means.'],
+  ['Substitute and solve, line by line', 'Let a hand force F be the only input (τ = JᵀF), solve for θ̈, and push it through ẍ = Jθ̈ + J̇θ̇.'],
+  ['Name the pieces: Λ, J̄, μ, p', 'Multiply by Λ = (J M⁻¹ Jᵀ)⁻¹ and the equation takes the shape F = Λ ẍ + μ + p, the same shape as joint space.'],
+  ['Λ: the hand’s mass depends on direction', 'Λ is a 2×2 “mass”. The force needed for 1 m/s² depends on which way you accelerate. Sweep φ.'],
+  ['Push one way, move another', 'At rest and without gravity, ẍ = Λ⁻¹F. Unless F lies on an axis of the ellipse, the hand does not accelerate along the push.'],
+  ['Near a singularity the hand gets infinitely heavy', 'Straighten the elbow: along the arm J loses rank, J M⁻¹Jᵀ loses rank, and Λ → ∞ in that direction.'],
+  ['μ and p: velocity and gravity forces seen at the hand', 'μ = J̄ᵀc − ΛJ̇θ̇ and p = J̄ᵀg, with live numbers and what each part means physically.'],
+  ['Check it: pick ẍ, compute F, simulate', 'Choose a hand acceleration, compute F = Λẍ + μ + p, apply τ = JᵀF to the real joint dynamics, and measure ẍ. Same as asked.'],
+  ['Summary: the dictionary between the two spaces', 'Joint space and task space side by side, and where each is used.'],
+];
+
+SL.app({
+  title: 'Task space: kinematics and dynamics, every symbol and every line',
+  sub: 'One planar 2R arm (rods, L = 1 m and 0.8 m, m = 2 kg and 1.5 kg; the first two links of the Newton–Euler lab). First how the hand moves (kinematics), then what forces move it (dynamics). Every number is live.',
+  view: '2d',
+  legend: [['--a', 'hand velocity ẋ'], ['--d', 'hand acceleration ẍ'], ['--b', 'hand force F'], ['--f', 'J̇θ̇ (centripetal)'], ['--c', 'Λ ellipse: force per 1 m/s²'], ['--e', 'Λ⁻¹ ellipse: acceleration per 1 N']],
+  controls: [
+    { id: 'q1', label: 'θ₁', min: -180, max: 180, value: 10, fmt: x => x + '°' },
+    { id: 'q2', label: 'elbow θ₂', min: -180, max: 180, value: 75, fmt: x => x + '°' },
+    { id: 'd1', label: 'θ̇₁', min: -30, max: 30, value: 10, fmt: x => f(x / 10, 1) + ' rad/s' },
+    { id: 'd2', label: 'θ̇₂', min: -30, max: 30, value: 15, fmt: x => f(x / 10, 1) + ' rad/s' },
+    { id: 'ax', label: 'wanted ẍ (x)', min: -40, max: 40, value: 10, fmt: x => f(x / 10, 1) + ' m/s²' },
+    { id: 'ay', label: 'wanted ẍ (y)', min: -40, max: 40, value: 0, fmt: x => f(x / 10, 1) + ' m/s²' },
+    { id: 'phi', label: 'force direction φ', min: -180, max: 180, value: 0, fmt: x => x + '°' },
+    { id: 'F', label: 'force size |F|', min: 0, max: 40, value: 10, fmt: x => x + ' N' },
+  ],
+  buttons: [
+    { label: 'Sweep φ', onclick: () => { let a = 0; const id = setInterval(() => { a += 4; SL.setControl('phi', ((SL.v.phi + 4 + 180) % 360) - 180); SL.redraw(); if (a >= 360) clearInterval(id); }, 30); } },
+    { label: 'Nearly straight elbow', onclick: () => { SL.setControl('q2', 6); SL.redraw(); } },
+    { label: 'Arm at rest', onclick: () => { SL.setControl('d1', 0); SL.setControl('d2', 0); SL.redraw(); } },
+  ],
+  steps,
+  draw(Pl) {
+    const s = st(), St = SL.st, t = SL.ease(SL.anim), x = s.x;
+    const A = Pl.panel(0, 0, 1, 1, [-2.2, 2.4, -1.9, 2.4]);
+    A.grid(.5); A.axes(); A.arm(s.P);
+    const kv = .25, ka = .08, kF = 1 / 25;
+    if (St === 1) A.text(x, 'x = (' + f(x[0], 2) + ', ' + f(x[1], 2) + ')', '--ink', 10, 18, { mono: true });
+    if (St === 2) {
+      const c1 = MR.scl([s.J[0][0], s.J[1][0]], s.qd[0]), c2 = MR.scl([s.J[0][1], s.J[1][1]], s.qd[1]);
+      A.line(s.P[0], x, '--grey', 1, [3, 3]); A.line(s.P[1], x, '--grey', 1, [3, 3]);
+      A.arrow(x, MR.scl(c1, kv * t), '--b', 2, 'J col1 · θ̇₁', [4, 3]);
+      A.arrow(MR.add(x, MR.scl(c1, kv * t)), MR.scl(c2, kv * t), '--c', 2, 'J col2 · θ̇₂', [4, 3]);
+      A.arrow(x, MR.scl(s.xd, kv * t), '--a', 3, 'ẋ');
+    }
+    if (St === 3 || St === 4) {
+      A.arrow(x, MR.scl(s.Jdq, ka * t), '--f', 2.5, 'J̇θ̇', [5, 3]);
+      A.arrow(x, MR.scl(s.xdd, ka * t), '--d', 3, 'ẍ (wanted)');
+      A.arrow(x, MR.scl(s.xd, kv), '--a', 2, 'ẋ');
+    }
+    if (St === 5) {
+      A.arrow(x, MR.scl(s.F, kF * t), '--b', 3, 'F');
+      const tau = MR.mv(MR.T(s.J), s.F);
+      [0, 1].forEach(i => { const a0 = Math.atan2(s.P[i + 1][1] - s.P[i][1], s.P[i + 1][0] - s.P[i][0]) - .6;
+        A.arc(s.P[i], 28, a0, a0 + Math.max(-2.6, Math.min(2.6, tau[i] / 8)) * t, '--c', 3, true, 'τ' + '₁₂'[i] + '=' + f(tau[i], 2)); });
+    }
+    if (St >= 9 && St <= 11 && s.ok) {
+      const ev = MR.eigSym(s.Lam).vals, lmax = Math.max(...ev.map(Math.abs)), lmin = Math.min(...ev.map(Math.abs));
+      A.ellipse(x, MR.mscl(s.Lam, .7 / lmax), '--c', 2.5);                 // forces for unit accelerations (scaled)
+      A.ellipse(x, MR.mscl(s.Li, .7 * lmin), '--e', 2, [5, 3]);            // accelerations for unit forces (scaled)
+      A.arrow(x, MR.scl(s.u, .9), '--b', 3, 'F');
+      const acc = MR.mv(s.Li, s.u);
+      A.arrow(x, MR.scl(acc, .9 * lmin * t), '--d', 3, 'ẍ = Λ⁻¹F');
+    }
+    if (St === 12 && s.ok) {
+      A.arrow(x, MR.scl(s.mu, kF * t), '--f', 3, 'μ');
+      A.arrow(x, MR.scl(s.p, kF * t), '--b', 3, 'p');
+    }
+    if (St === 13 && s.ok) {
+      const Fneed = MR.add(MR.add(MR.mv(s.Lam, s.xdd), s.mu), s.p);
+      A.arrow(x, MR.scl(Fneed, kF * t), '--b', 3, 'F = Λẍ + μ + p');
+      A.arrow(x, MR.scl(s.xdd, ka), '--d', 3, 'ẍ wanted = measured');
+    }
+  },
+  math(St) {
+    const s = st(), q = s.q, qd = s.qd, x = s.x, J = s.J;
+    const head = `<p class="cg">θ = (${q.map(SL.deg).join(', ')}), θ̇ = ${vs(qd, 1)} rad/s. Vectors in {s} (= {0}) axes. Gravity −y, 9.81 m/s².</p>`;
+    const rows = [];
+    // 0 --------------------------------------------------------------- dictionary
+    rows.push(`${P_('<b>Two descriptions of one arm.</b> <i>Joint space</i>: the joint angles θ = (θ₁, θ₂), what the motors see. <i>Task space</i>: the hand position x = (x, y), what the job is written in (“move the cup 10 cm left”). This arm has 2 joints and the task has 2 numbers, so J is square. Everything here is position only, the hand’s orientation is not part of x.')}
+${tbl(['symbol', 'what it is', 'units', 'from'], [
+  ['θ, θ̇, θ̈', 'joint angles, rates, accelerations (control pages: q)', 'rad, rad/s, rad/s²', ''],
+  ['x, ẋ, ẍ', 'hand position, velocity, acceleration in {s}', 'm, m/s, m/s²', 'step 1'],
+  ['T(θ)', 'pose of the hand from the product of exponentials', '', 'page 124'],
+  ['J(θ)', '2×2 Jacobian: ẋ = Jθ̇', 'm/rad', 'page 125'],
+  ['J̇θ̇', 'hand acceleration when θ̈ = 0 (velocity product)', 'm/s²', 'page 135'],
+  ['F', 'force the arm applies at the hand', 'N', ''],
+  ['τ', 'joint torques', 'N·m', ''],
+  ['M(θ), c(θ, θ̇), g(θ)', 'mass matrix, Coriolis/centripetal torques, gravity torques', '', 'pages 134–136'],
+  ['Λ(θ)', 'task-space mass matrix (J M⁻¹ Jᵀ)⁻¹', 'kg', 'step 8 (page 140)'],
+  ['J̄(θ)', 'dynamically consistent inverse of J: M⁻¹JᵀΛ', '', 'step 8'],
+  ['μ(θ, θ̇), p(θ)', 'c and g, as seen at the hand', 'N', 'step 8'],
+])}
+${P_('<b>The plan.</b> Steps 1–5: kinematics, how hand motion and joint motion are linked (no masses). Steps 6–13: dynamics, which hand force produces which hand acceleration. Step 14: the side-by-side dictionary.')}`);
+    // 1 --------------------------------------------------------------- position
+    const T = MR.fkSpace(MR.makeT(MR.eye(3), [L[0] + L[1], 0, 0]), S2, q);
+    rows.push(`${E(`x = f(θ) = ( L₁ cos θ₁ + L₂ cos(θ₁+θ₂),  L₁ sin θ₁ + L₂ sin(θ₁+θ₂) )
+  = ( ${f(L[0], 1)}·${f(Math.cos(q[0]), 3)} + ${f(L[1], 1)}·${f(Math.cos(q[0] + q[1]), 3)},  ${f(L[0], 1)}·${f(Math.sin(q[0]), 3)} + ${f(L[1], 1)}·${f(Math.sin(q[0] + q[1]), 3)} )
+  = ( ${f(x[0], 4)}, ${f(x[1], 4)} ) m`)}
+${ul([`<b>Same thing from the product of exponentials</b> (page 124 and the lab after it): T(θ) = e^{[S₁]θ₁}e^{[S₂]θ₂}M with M = shift by (${f(L[0] + L[1], 1)}, 0, 0). Its p column is (${f(T[0][3], 4)}, ${f(T[1][3], 4)}). ✓`,
+      'Task coordinates are a <b>choice</b>: hand position here; position + angle for a 3-joint arm; position + orientation (6 numbers) for a 6-joint arm. The dynamics below work the same way for any choice.',
+      'x = f(θ) is the whole kinematics. Everything else is its derivatives.'])}`);
+    // 2 --------------------------------------------------------------- velocity
+    const Vs = MR.add(MR.scl(MR.jacSpace(S2, q)[0], qd[0]), MR.scl(MR.jacSpace(S2, q)[1], qd[1]));
+    const vHand = MR.add(Vs.slice(3), MR.cross(Vs.slice(0, 3), [x[0], x[1], 0]));
+    rows.push(`${P_('<b>Chain rule.</b> The joints move, θ(t), so the hand moves, x(θ(t)). Its rate of change is “how much x changes per unit of each θ_i” × “how fast θ_i changes”, summed:')}
+${E(`ẋ = (∂f/∂θ₁) θ̇₁ + (∂f/∂θ₂) θ̇₂ = J(θ) θ̇,     J = [ ∂f/∂θ₁   ∂f/∂θ₂ ]
+
+J = [ −L₁s₁ − L₂s₁₂   −L₂s₁₂ ]  =  ${m2(J, '', 3).split('\n').join('\n                             ')}
+    [  L₁c₁ + L₂c₁₂    L₂c₁₂ ]
+
+ẋ = J θ̇ = (${f(s.xd[0], 3)}, ${f(s.xd[1], 3)}) m/s`)}
+${ul([`<b>Column i in words</b>: turn only joint i at 1 rad/s. The hand swings on a circle around joint i, so its velocity is ẑ × (x − joint_i): perpendicular to the dashed line from the joint to the hand, as long as that line. Column 1 uses the line from the base (${f(Math.hypot(x[0], x[1]), 3)} m), column 2 the line from the elbow (${f(L[1], 1)} m).`,
+      'Joint velocities add as vectors, because each joint’s effect is a velocity and velocities of rigid motions add (the dashed arrows add tip-to-tail to the blue ẋ).',
+      `<b>Bridge to page 125.</b> The space Jacobian gives the twist V_s = J_s θ̇ = ${vs(Vs.map(v => +v.toFixed(3)), 3)}. Its v is the velocity of the point at {s}’s origin. The hand is at x, so its velocity is v + ω × x = (${f(vHand[0], 3)}, ${f(vHand[1], 3)}). Same as Jθ̇. ✓ The 2×2 J is just those two rows of the twist, taken at the hand point.`])}`);
+    // 3 --------------------------------------------------------------- acceleration
+    rows.push(`${P_('<b>Product rule.</b> ẋ = J(θ)θ̇ is a product of two things that both change in time. So')}
+${E(`ẍ = d/dt (J θ̇) = J θ̈ + J̇ θ̇
+
+J̇θ̇ = (${f(s.Jdq[0], 3)}, ${f(s.Jdq[1], 3)}) m/s²     (J̇ = rate of change of J as the arm moves)`)}
+${ul([`<b>J θ̈</b>: speed the joints up and the hand speeds up, exactly like ẋ = Jθ̇ one derivative higher.`,
+      `<b>J̇ θ̇</b>: even at constant joint speeds (θ̈ = 0) the hand accelerates, because it moves on curves. Each link spins at its absolute rate, ω₁ = θ̇₁ = ${f(s.w1, 2)} and ω₂ = θ̇₁ + θ̇₂ = ${f(s.w2, 2)}, and every spinning link pulls the hand toward its joint with ω²×(link vector):`,
+      `J̇θ̇ = −ω₁² l₁ − ω₂² l₂ = −${f(s.w1 * s.w1, 3)}·${vs(s.l1, 3)} − ${f(s.w2 * s.w2, 3)}·${vs(s.l2, 3)} = (${f(s.Jdq2[0], 3)}, ${f(s.Jdq2[1], 3)}). Same as the numerical J̇θ̇. ✓ (dashed teal arrow)`,
+      'The ω₂² = (θ̇₁ + θ̇₂)² term contains 2θ̇₁θ̇₂: the Coriolis cross term with its factor 2, now seen at the hand.'])}
+${BOX('Press “Arm at rest”: J̇θ̇ disappears, and ẍ = Jθ̈ exactly.')}`);
+    // 4 --------------------------------------------------------------- inverse
+    rows.push(`${s.ok ? `${E(`det J = L₁ L₂ sin θ₂ = ${f(L[0], 1)}·${f(L[1], 1)}·sin(${SL.deg(q[1])}) = ${f(s.detJ, 4)}
+
+J⁻¹ = ${m2(s.Jinv, '', 3).split('\n').join('\n      ')}
+
+θ̇ = J⁻¹ ẋ                          → (${f(MR.mv(s.Jinv, s.xd)[0], 3)}, ${f(MR.mv(s.Jinv, s.xd)[1], 3)}) = θ̇ ✓
+θ̈ = J⁻¹ (ẍ − J̇θ̇)   for the wanted ẍ = ${vs(s.xdd, 1)}
+  = J⁻¹ ((${f(s.xdd[0], 2)}, ${f(s.xdd[1], 2)}) − (${f(s.Jdq[0], 2)}, ${f(s.Jdq[1], 2)})) = (${f(MR.mv(s.Jinv, MR.sub(s.xdd, s.Jdq))[0], 3)}, ${f(MR.mv(s.Jinv, MR.sub(s.xdd, s.Jdq))[1], 3)}) rad/s²`)}` : sing(s)}
+${ul(['To get a wanted hand acceleration, first remove the part the arm gets for free from its motion (J̇θ̇), then invert J for the rest.',
+      'det J = L₁L₂ sin θ₂ is zero when the elbow is straight (0°) or folded (180°). There the two columns of J are parallel: no joint motion moves the hand along the arm, and J⁻¹ blows up (page 127).',
+      'With more joints than task numbers (e.g. 3 joints, 2 task numbers), J is not square: use J⁺ and the null space (page 131).'])}`);
+    // 5 --------------------------------------------------------------- tau = J^T F
+    const tau = MR.mv(MR.T(J), s.F);
+    rows.push(`${E(`F = |F|(cos φ, sin φ) = (${f(s.F[0], 2)}, ${f(s.F[1], 2)}) N
+
+τ = Jᵀ F = ${m2(MR.T(J), '', 3).split('\n').join('\n          ')} · F = (${f(tau[0], 3)}, ${f(tau[1], 3)}) N·m`)}
+${P_('<b>Why Jᵀ? From power.</b>')}
+${ul(['Power the motors put in: τ₁θ̇₁ + τ₂θ̇₂ = τᵀθ̇.',
+      'Power the hand puts into the world: F·ẋ = Fᵀ J θ̇. (No masses yet, nothing is stored on the way.)',
+      'Equal for every θ̇ ⇒ τᵀ = FᵀJ ⇒ <b>τ = JᵀF</b>. The same argument as page 127 and as τ_i = A_iᵀF_i in the Newton–Euler lab.',
+      `Row i of Jᵀ = column i of J = the hand velocity from joint i alone. So τ_i = (that velocity)·F = the force’s moment about joint i. Check τ₂ = (x − elbow) × F = ${f((x[0] - s.P[1][0]) * s.F[1] - (x[1] - s.P[1][1]) * s.F[0], 3)}. ✓`,
+      'Opposite directions: velocities go joints → hand with J; forces go hand → joints with Jᵀ.'])}`);
+    // 6 --------------------------------------------------------------- joint dynamics
+    rows.push(`${E(`M(θ) θ̈ + c(θ, θ̇) + g(θ) = τ
+
+${m2(s.M, 'M', 3)}      c = (${f(s.c[0], 3)}, ${f(s.c[1], 3)}) N·m      g = (${f(s.g[0], 3)}, ${f(s.g[1], 3)}) N·m`)}
+${ul([`<b>M</b> diagonal: how hard each joint is to accelerate alone (M₁₁ = ${f(s.M[0][0], 3)} kg·m² includes link 2 riding along). Off-diagonal M₁₂ = ${f(s.M[0][1], 3)}: accelerating the elbow shoves the shoulder (pages 134, 136).`,
+      `<b>c</b>: torques that appear because the joints are already moving (centripetal θ̇², Coriolis θ̇₁θ̇₂). Zero at rest.`,
+      `<b>g</b>: torques needed to hold the links up against gravity.`,
+      'All three come out of one Newton–Euler call each (the lab after page 137). This equation lives in joint space: it is written in θ.'])}`);
+    // 7 --------------------------------------------------------------- derivation
+    rows.push(`${P_('<b>Goal</b>: an equation of the same shape, but written in x and F. Assume the motors only produce what a hand force F would need: τ = JᵀF.')}
+${E(`(1)  M θ̈ + c + g = Jᵀ F                                  ← step 6 with τ = JᵀF (step 5)
+(2)  θ̈ = M⁻¹ (Jᵀ F − c − g)                              ← multiply by M⁻¹ (M is always invertible)
+(3)  ẍ = J θ̈ + J̇θ̇                                      ← step 3
+(4)  ẍ = J M⁻¹ Jᵀ F − J M⁻¹ (c + g) + J̇θ̇                ← put (2) into (3)`)}
+${ul([`(4) already says how a hand force accelerates the hand. The matrix in front of F, J M⁻¹ Jᵀ = ${m2(s.Li, '', 3).split('\n').join(' ')}, is “acceleration per newton”: an inverse mass.`,
+      'Next step: solve (4) for F, so that it reads like F = m a.'])}`);
+    // 8 --------------------------------------------------------------- name pieces
+    rows.push(`${s.ok ? `${E(`Λ⁻¹ = J M⁻¹ Jᵀ       ⇒   multiply (4) by Λ:
+F = Λ ẍ + Λ J M⁻¹ (c + g) − Λ J̇θ̇
+
+Name  J̄ = M⁻¹ Jᵀ Λ   (so J̄ᵀ = Λ J M⁻¹, because M and Λ are symmetric):
+F = Λ ẍ  +  (J̄ᵀ c − Λ J̇θ̇)  +  J̄ᵀ g
+  = Λ ẍ  +        μ          +   p
+
+${m2(s.Lam, 'Λ', 3)}      μ = (${f(s.mu[0], 3)}, ${f(s.mu[1], 3)}) N      p = (${f(s.p[0], 3)}, ${f(s.p[1], 3)}) N`)}
+${ul(['<b>Same shape as joint space</b>: mass × acceleration + velocity terms + gravity term. Λ is to x what M is to θ.',
+      `<b>Square J shortcut.</b> J̄ = M⁻¹JᵀΛ = M⁻¹Jᵀ J⁻ᵀ M J⁻¹ = J⁻¹. So Λ = J⁻ᵀ M J⁻¹, μ = J⁻ᵀc − ΛJ̇θ̇, p = J⁻ᵀg. Check: ‖J̄ − J⁻¹‖ = ${f(MR.norm(MR.sub(s.Jbar.flat(), s.Jinv.flat())), 8)} ✓.`,
+      'Why call J̄ “dynamically consistent”: with more joints than task numbers, J has many inverses; J̄ is the one weighted by M, the one that produces no hand acceleration from null-space torques (page 146).',
+      'Units: Λ in kg (force per acceleration), μ and p in newtons.'])}` : sing(s)}`);
+    // 9 --------------------------------------------------------------- Λ ellipse
+    if (s.ok) {
+      const ev = MR.eigSym(s.Lam).vals, mEff = 1 / MR.dot(s.u, MR.mv(s.Li, s.u)), Fu = MR.mv(s.Lam, s.u);
+      rows.push(`${E(`Λ eigenvalues: ${ev.map(v => f(v, 3)).join(' kg and ')} kg
+
+to accelerate along u = (cos φ, sin φ) at 1 m/s² you need F = Λ u = (${f(Fu[0], 3)}, ${f(Fu[1], 3)}) N, |F| = ${f(MR.norm(Fu), 3)} N
+mass felt when you push along u:  m_u = 1 / (uᵀ Λ⁻¹ u) = ${f(mEff, 3)} kg`)}
+${ul(['A point mass m has Λ = m I: a circle, the same mass in every direction. An arm’s hand is not a point mass. Its inertia is the inertia of all links, seen through the lever arms of J.',
+      'Green ellipse (solid): the forces needed for every 1 m/s² direction, Λ times the unit circle. Long axis = heavy direction.',
+      'Pink ellipse (dashed): the accelerations you get for every 1 N push, Λ⁻¹ times the unit circle. Long axis = light direction. The two ellipses have the same axes, swapped lengths.',
+      '“Sweep φ”: watch m_u go between the two eigenvalues. The mass a person feels in a collision with the hand is this m_u (page 140).'])}`);
+    } else rows.push(sing(s));
+    // 10 -------------------------------------------------------------- push vs move
+    if (s.ok) {
+      const acc = MR.mv(s.Li, s.u), ang = (Math.atan2(acc[1], acc[0]) - s.phi) * 180 / Math.PI, a2 = ((ang + 540) % 360) - 180;
+      rows.push(`${E(`at rest (θ̇ = 0 ⇒ μ = 0) and ignoring gravity (p = 0):   F = Λ ẍ   ⇔   ẍ = Λ⁻¹ F
+push 1 N along φ = ${SL.deg(s.phi)}:   ẍ = (${f(acc[0], 3)}, ${f(acc[1], 3)}) m/s²   at ${f(a2, 1)}° from the push`)}
+${ul(['Push the hand of an arm sideways and it swings partly in another direction. Not a sign of a bug: Λ⁻¹ is a matrix, not a number, so it can turn a vector.',
+      'Along the two axes of the ellipse (eigenvectors of Λ), the acceleration is parallel to the push. Sweep φ and look for the two angles where the gap is 0°.',
+      'This is why “move the hand straight” needs torques for every joint, chosen together: the task-space controller computes F = Λẍ_des, not F = m ẍ_des.'])}`);
+    } else rows.push(sing(s));
+    // 11 -------------------------------------------------------------- singular
+    rows.push(`${E(`det J = ${f(s.detJ, 4)}     ${s.ok ? `Λ eigenvalues: ${MR.eigSym(s.Lam).vals.map(v => f(v, 2)).join(', ')} kg` : 'Λ does not exist'}
+det (J M⁻¹ Jᵀ) = det(J)² / det(M) = ${f(MR.det(s.Li), 6)}`)}
+${ul(['Press “Nearly straight elbow”. With the arm straight, no combination of joint motions moves the hand along the arm (step 4). Then no force can accelerate it that way either: J M⁻¹ Jᵀ gets a zero direction and its inverse Λ an infinite one.',
+      'Physically: push the hand of a straight arm along the arm and the whole push goes into the base bearings. The hand feels like a wall in that direction, and stays light across the arm.',
+      'Consequence for control: near singularities, F = Λẍ asks for huge forces. Real controllers clamp or damp Λ, or keep away from these poses.'])}`);
+    // 12 -------------------------------------------------------------- μ and p
+    if (s.ok) {
+      const muc = MR.mv(MR.T(s.Jbar), s.c), mud = MR.scl(MR.mv(s.Lam, s.Jdq), -1);
+      rows.push(`${E(`μ = J̄ᵀ c − Λ J̇θ̇ = (${f(muc[0], 3)}, ${f(muc[1], 3)}) + (${f(mud[0], 3)}, ${f(mud[1], 3)}) = (${f(s.mu[0], 3)}, ${f(s.mu[1], 3)}) N
+p = J̄ᵀ g = (${f(s.p[0], 3)}, ${f(s.p[1], 3)}) N`)}
+${ul([`<b>J̄ᵀ c</b>: the joint-space Coriolis/centripetal torques c, turned into the hand force that would produce them (inverse of τ = JᵀF).`,
+      `<b>−Λ J̇θ̇</b>: the hand already accelerates by J̇θ̇ for free (step 3). That is acceleration you do not have to pay for, so its force is subtracted. A single point mass on a curved path would have only this part.`,
+      `<b>p</b>: the hand force that holds the whole arm still against gravity, if all the effort came through the hand. It replaces the gravity torques: Jᵀp = g = (${f(s.g[0], 2)}, ${f(s.g[1], 2)}) N·m. It is not simply the arm’s weight (${f(9.81 * 3.5, 2)} N): the weights act at the link centres, the hand force acts at the tip, and the base bearing takes whatever is left.`,
+      'Press “Arm at rest”: μ = 0, p stays.'])}`);
+    } else rows.push(sing(s));
+    // 13 -------------------------------------------------------------- check
+    if (s.ok) {
+      const Fn = MR.add(MR.add(MR.mv(s.Lam, s.xdd), s.mu), s.p), tauN = MR.mv(MR.T(J), Fn);
+      const qdd = MR.forwardDyn(arm, q, qd, tauN), xm = MR.add(MR.mv(J, qdd), s.Jdq);
+      const qddJ = MR.mv(s.Jinv, MR.sub(s.xdd, s.Jdq)), tauJ = MR.add(MR.add(MR.mv(s.M, qddJ), s.c), s.g);
+      rows.push(`${E(`wanted   ẍ = (${f(s.xdd[0], 3)}, ${f(s.xdd[1], 3)}) m/s²
+(1) F = Λẍ + μ + p        = (${f(Fn[0], 3)}, ${f(Fn[1], 3)}) N
+(2) τ = Jᵀ F              = (${f(tauN[0], 3)}, ${f(tauN[1], 3)}) N·m
+(3) θ̈ = M⁻¹(τ − c − g)    = (${f(qdd[0], 3)}, ${f(qdd[1], 3)}) rad/s²     ← the real arm, forward dynamics
+(4) ẍ = Jθ̈ + J̇θ̇          = (${f(xm[0], 3)}, ${f(xm[1], 3)}) m/s²       measured ✓
+
+joint-space route: θ̈ = J⁻¹(ẍ − J̇θ̇), τ = Mθ̈ + c + g = (${f(tauJ[0], 3)}, ${f(tauJ[1], 3)}) N·m   (same τ)`)}
+${ul(['Move the “wanted ẍ” sliders: the measured ẍ follows exactly, at any pose and speed (away from singularities).',
+      '<b>This is operational-space control</b> (page 146): τ = Jᵀ(Λ ẍ_des + μ + p) with ẍ_des = ẍ_ref + K_d(ẋ_ref − ẋ) + K_p(x_ref − x). The hand then behaves like a unit point mass that you steer in hand coordinates.',
+      'For a square J both routes give the same τ. With extra joints only the task-space route is unique, and null-space torques are added on top.'])}`);
+    } else rows.push(sing(s));
+    // 14 -------------------------------------------------------------- summary
+    rows.push(`${tbl(['', 'joint space', 'task space', 'link'], [
+  ['position', 'θ', 'x = f(θ)', 'forward kinematics'],
+  ['velocity', 'θ̇', 'ẋ = J θ̇', 'J, column i = joint i alone'],
+  ['acceleration', 'θ̈', 'ẍ = J θ̈ + J̇θ̇', 'product rule'],
+  ['effort', 'τ', 'F', 'τ = Jᵀ F (power)'],
+  ['mass', 'M (n×n)', 'Λ = (J M⁻¹ Jᵀ)⁻¹', 'Λ = J⁻ᵀMJ⁻¹ if J square'],
+  ['velocity terms', 'c', 'μ = J̄ᵀc − ΛJ̇θ̇', 'J̄ = M⁻¹JᵀΛ'],
+  ['gravity', 'g', 'p = J̄ᵀ g', ''],
+  ['equation', 'Mθ̈ + c + g = τ', 'Λẍ + μ + p = F', 'same shape'],
+])}
+${ul(['<b>Kinematics</b> (steps 1–5) needs only lengths. <b>Dynamics</b> (steps 6–13) adds the masses, through M.',
+      'Use joint space to simulate and to size motors. Use task space to write tasks (“move the hand”), to control contact and impedance at the hand (page 147), and to know the mass a person would feel in a collision.',
+      'Singularities hurt both: J⁻¹ blows up in kinematics, Λ blows up in dynamics.'])}`);
+    return head + rows[St];
+  },
+  stats() { const s = st(); return `<span><b>x</b>${vs(s.x, 3)} m</span><span><b>det J</b>${f(s.detJ, 3)}</span>${s.ok ? `<span><b>F needed</b>${vs(MR.add(MR.add(MR.mv(s.Lam, s.xdd), s.mu), s.p), 2)} N</span>` : ''}`; },
+});
+</script>
+</body></html>

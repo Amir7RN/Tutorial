@@ -1,0 +1,276 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Forward Kinematics, Every Symbol and Every Line</title>
+<link rel="stylesheet" href="steplab.css">
+<script src="mr.js"></script><script src="steplab.js"></script>
+<style>
+table.d{border-collapse:collapse;font-size:.82rem;margin:4px 0 9px;width:100%}
+table.d td,table.d th{border-bottom:1px solid var(--line);padding:3px 6px;text-align:left;vertical-align:top}
+table.d th{color:var(--muted)}
+.box{border-left:3px solid var(--a);padding:2px 0 2px 9px;margin:4px 0 9px}
+.warn{border-left:3px solid var(--b);padding:2px 0 2px 9px;margin:4px 0 9px}
+.steps{gap:2px}.step{padding:2px 8px}.step b{font-size:.82rem}.step .t{font-size:.82rem}
+</style>
+</head><body>
+<script>
+/* Forward kinematics by the product of exponentials (Modern Robotics ch. 4), slowly,
+   on a planar 3R arm in the x–y plane (the same arm as the Newton–Euler lab after
+   page 137). Every symbol is defined before use and every line is derived.
+   All matrices are computed live with mr.js (the 3-D formulas; z stays 0). */
+const L = [1, .8, .6], XJ = [0, L[0], L[0] + L[1]], LT = L[0] + L[1] + L[2];
+const f = SL.f, vs = SL.vs, E = SL.eq, ul = SL.ul, mat = SL.mat;
+const sb = ['₁', '₂', '₃'];
+const v6 = (v, d = 2) => '(' + v.slice(0, 3).map(x => f(x, d)).join(', ') + ' | ' + v.slice(3).map(x => f(x, d)).join(', ') + ')';
+const I3 = MR.eye(3), M = MR.makeT(I3, [LT, 0, 0]);
+const S = XJ.map(x => MR.screw([0, 0, 1], [x, 0, 0]));                // space screw axes at home
+const B = S.map(s => MR.mv(MR.adj(MR.invT(M)), s));                   // body screw axes
+const Mc = XJ.map((x, i) => MR.makeT(I3, [x + L[i] / 2, 0, 0]));       // home poses of the link centres (for the bridge step)
+const br = A => { const w = A.slice(0, 3), v = A.slice(3), W = MR.skew(w);      // [S] as a 4×4
+  return [[...W[0], v[0]], [...W[1], v[1]], [...W[2], v[2]], [0, 0, 0, 0]]; };
+const st = () => {
+  const v = SL.v, th = [v.q1, v.q2, v.q3].map(x => x * Math.PI / 180);
+  const Ex = S.map((s, i) => MR.expTwist(s, th[i]));
+  const P3 = MR.mul(Ex[2], M), P2 = MR.mul(Ex[1], P3), T = MR.mul(Ex[0], P2);
+  const Tb = MR.fkBody(M, B, th), pts = MR.points(L, th);
+  return { th, Ex, P3, P2, T, Tb, pts };
+};
+// draw the arm with joints k..2 at their values and joints before k at zero
+const partial = (th, k) => th.map((x, i) => i >= k ? x : 0);
+const tbl = (head, rows) => `<table class="d"><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;
+const P = s => `<p>${s}</p>`, BOX = s => `<div class="box">${s}</div>`, WARN = s => `<div class="warn">${s}</div>`;
+const ang = T => Math.atan2(T[1][0], T[0][0]);
+
+const steps = [
+  ['Dictionary: every symbol of forward kinematics', 'The question, and a table of all the letters on this page: what each one is, its units, and where it was introduced.'],
+  ['Frames {s} and {b}, and T_sb = (R, p)', 'Two frames: the fixed base and the hand. One 4×4 matrix says where the hand is and which way it points. How to read every entry.'],
+  ['The home pose M', 'Put every joint at zero and write down T_sb once. That constant matrix is M.'],
+  ['A screw axis S_i for each joint, read at home', 'ω̂ = which way the joint turns, q = a point on its axis, v = −ω̂ × q. Why that minus sign and cross product.'],
+  ['[S]: the same six numbers as a 4×4 matrix', 'The bracket only rearranges numbers so that matrix algebra can use them: [ω] p = ω × p.'],
+  ['e^{[S]θ}: “ride the screw by θ”', 'The matrix exponential turns an axis and an angle into a motion T. Rodrigues for R, G(θ)v for p, and the plain-geometry check.'],
+  ['Move joint 3 only: e^{[S₃]θ₃} M', 'The last joint first. Joints 1 and 2 are still at zero, so joint 3’s axis is exactly where it was at home.'],
+  ['Add joint 2 on the left', 'e^{[S₂]θ₂} e^{[S₃]θ₃} M. Joint 2 carries joint 3 and the hand along, rigidly. S₂ is still a home axis because joint 1 is at zero.'],
+  ['Add joint 1: the full T(θ)', 'The product of exponentials. Read R and p off the answer and check them against school trigonometry.'],
+  ['Why the order matters (and why home axes are enough)', 'Swap two factors and the answer changes. What left-to-right and right-to-left mean physically.'],
+  ['The body form: B_i and T = M e^{[B₁]θ₁}…', 'Same joints, axes written in the hand frame at home. Derive B_i = [Ad_{M⁻¹}]S_i and why both forms give the same T.'],
+  ['Bridge to dynamics: a frame on every link', 'Replace the hand {b} with the centre of each link {i}: M_i and T_{0,i}(θ). These are the frames of the Newton–Euler lab.'],
+  ['Summary: the recipe for any arm', 'Four steps, no trigonometry by hand, works for any number of joints.'],
+];
+
+SL.app({
+  title: 'Forward kinematics, every symbol and every line',
+  sub: 'The product of exponentials on the planar 3R arm used by the Newton–Euler lab. Each symbol is defined before it is used, each line is derived, every number is live.',
+  view: '2d',
+  legend: [['--grey', 'home pose (θ = 0)'], ['--e', 'joint being applied'], ['--a', 'S_i linear part: velocity of the point at {s}’s origin'], ['--c', 'hand frame {b}'], ['--b', 'path of the hand as factors are added']],
+  controls: [
+    { id: 'q1', label: 'θ₁', min: -180, max: 180, value: 30, fmt: x => x + '°' },
+    { id: 'q2', label: 'θ₂', min: -180, max: 180, value: 45, fmt: x => x + '°' },
+    { id: 'q3', label: 'θ₃', min: -180, max: 180, value: -60, fmt: x => x + '°' },
+  ],
+  buttons: [
+    { label: 'Home pose (θ = 0)', onclick: () => { ['q1', 'q2', 'q3'].forEach(k => SL.setControl(k, 0)); SL.redraw(); } },
+    { label: 'Only joint 2 = 90°', onclick: () => { SL.setControl('q1', 0); SL.setControl('q2', 90); SL.setControl('q3', 0); SL.redraw(); } },
+  ],
+  steps,
+  draw(Pl) {
+    const s = st(), St = SL.st, t = SL.ease(SL.anim);
+    const A = Pl.panel(0, 0, 1, 1, [-2.6, 2.8, -2.2, 2.6]);
+    A.grid(.5); A.axes();
+    const tri = (T, lab, cl, k = .3) => { const p = [T[0][3], T[1][3]], a = ang(T);
+      A.arrow(p, MR.scl([Math.cos(a), Math.sin(a)], k), cl, 2, 'x'); A.arrow(p, MR.scl([-Math.sin(a), Math.cos(a)], k), cl, 2, 'y'); A.text(p, lab, cl, -18, 18, { size: 12 }); };
+    tri(MR.eye(4), '{s}', '--muted', .35);
+    const home = MR.points(L, [0, 0, 0]);
+    if (St >= 2) A.arm(home, { ghost: true });
+    // which joints are applied: k = first applied joint (3 = none)
+    const k = St <= 5 ? 3 : St === 6 ? 2 : St === 7 ? 1 : 0;
+    const thp = St <= 1 ? s.th : partial(s.th, k);
+    // animate the newest joint
+    const thA = thp.slice(); if (St >= 6 && St <= 8) thA[k] *= t;
+    const pts = MR.points(L, thA);
+    if (St <= 1 || St >= 6) A.arm(pts);
+    if (St >= 6 && St <= 8) { A.line(pts[k], pts[k + 1], '--e', 5); A.dot(home[k], 9, '--e', true); }
+    if (St === 3 || St === 4) {               // S_i: linear part = velocity of the point at the origin
+      S.forEach((Si, i) => { A.dot(home[i], 8, '--e', true); A.text(home[i], 'q' + sb[i], '--e', -6, 22, { size: 12 });
+        A.arrow([0, 0], [0, Si[4] * .55 * t], '--a', 2.5 + i, 'v' + sb[i] + ' = ' + f(Si[4], 1), null, 8, 6 + 14 * i); });
+    }
+    if (St === 5) {                           // e^[S2]θ2 alone: rotate about q2
+      const Ex = MR.expTwist(S[1], s.th[1] * t), pp = [];
+      for (let j = 0; j <= 24; j++) { const Tj = MR.mul(MR.expTwist(S[1], s.th[1] * j / 24), M); pp.push([Tj[0][3], Tj[1][3]]); }
+      A.poly(pp, '--b', 2, [5, 3]); tri(MR.mul(Ex, M), 'e^{[S₂]θ₂}M', '--c'); A.dot(home[1], 9, '--e', true);
+      A.arm(MR.points(L, [0, s.th[1] * t, 0]), {});
+    }
+    if (St >= 6 && St <= 9) {                 // hand path as factors are added
+      const seq = [M, s.P3, s.P2, s.T].slice(0, St === 6 ? 2 : St === 7 ? 3 : 4);
+      A.poly(seq.map(T => [T[0][3], T[1][3]]), '--b', 2, [5, 3]); seq.forEach(T => A.dot([T[0][3], T[1][3]], 4, '--b'));
+    }
+    if (St === 9) {                           // swapped order, for contrast
+      const W = MR.mul(MR.mul(s.Ex[1], s.Ex[0]), MR.mul(s.Ex[2], M));
+      A.dot([W[0][3], W[1][3]], 7, '--bad', true); A.text([W[0][3], W[1][3]], 'e^{[S₂]θ₂}e^{[S₁]θ₁}e^{[S₃]θ₃}M', '--bad', 8, -8, { size: 11 });
+    }
+    if (St === 1 || St >= 8 && St !== 11) tri(St === 1 ? s.T : St === 10 ? s.Tb : s.T, '{b}', '--c');
+    if (St === 2) tri(M, 'M', '--c');
+    if (St === 11) {
+      A.arm(s.pts);
+      Mc.forEach((Mi, i) => { let T = Mi; for (let j = i; j >= 0; j--) T = MR.mul(s.Ex[j], T); tri(T, '{' + (i + 1) + '}', '--e', .22); });
+    }
+  },
+  math(St) {
+    const s = st(), th = s.th, T = s.T, Rr = MR.Rof(T), p = MR.pof(T);
+    const head = `<p class="cg">L = ${vs(L, 1)} m, all joints revolute about z. θ = (${th.map(SL.deg).join(', ')}). Six-number vectors are written (angular | linear).</p>`;
+    const rows = [];
+    // 0 ------------------------------------------------------------------ dictionary
+    rows.push(`${P('<b>The question.</b> You know the joint angles θ₁, θ₂, θ₃. Where is the hand, and which way does it point? Forward kinematics answers this with one formula that works for any arm:')}
+${E('T(θ) = e^{[S₁]θ₁} e^{[S₂]θ₂} e^{[S₃]θ₃} M')}
+${tbl(['symbol', 'what it is', 'units', 'from'], [
+  ['{s}', 'fixed frame on the ground (the book also writes {0})', '', 'page 119'],
+  ['{b}', 'frame glued to the hand (end-effector)', '', 'page 119'],
+  ['θ_i', 'angle of joint i, zero at the home pose', 'rad', ''],
+  ['R', '3×3 rotation: its columns are {b}’s axes written in {s} numbers', '—', 'page 119'],
+  ['p', 'position of {b}’s origin, in {s} numbers', 'm', 'page 122'],
+  ['T = T_sb', '4×4 pose [[R, p], [0, 1]]: {b} seen from {s}', '', 'page 122'],
+  ['M', 'T_sb with every θ = 0: the home pose of the hand. A constant', '', 'this page'],
+  ['ω̂', 'unit arrow along a joint’s axis (which way it turns)', '—', 'page 121'],
+  ['q', 'any point on a joint’s axis (where the axis is)', 'm', 'page 123'],
+  ['S = (ω̂, v)', 'screw axis: the twist of the moving link when θ̇ = 1', 'per rad', 'page 123'],
+  ['[ω], [S]', 'the same numbers rearranged as a matrix: [ω]p = ω × p', '', 'pages 120, 123'],
+  ['e^{[S]θ}', '“ride screw S by θ”: a 4×4 motion', '', 'page 123'],
+  ['G(θ)', 'the 3×3 matrix inside e^{[S]θ} that turns v into the shift: p = G(θ)v', '', 'page 123'],
+  ['B_i', 'the same joint axis, written in {b} at home', 'per rad', 'step 10'],
+  ['[Ad_T]', '6×6 matrix that rewrites a twist in another frame', '', 'page 122'],
+])}
+${WARN('<b>Two warnings for later.</b> (1) This G(θ) is not the spatial inertia 𝒢 of chapter 8. (2) This M is the <i>hand’s</i> home pose. In Newton–Euler each link gets its own home pose M_i with the same recipe (step 11).')}`);
+    // 1 ------------------------------------------------------------------ frames, T
+    rows.push(`${P('<b>Frame {s}</b> is bolted to the ground at joint 1. <b>Frame {b}</b> is glued to the hand, x along the last link. We describe {b} using {s}’s numbers.')}
+${E(`T_sb = [ R  p ]  =  ${mat(T, 3).split('\n').join('\n                    ')}
+       [ 0  1 ]`)}
+${ul([`<b>Column 1 of R</b> = (${f(Rr[0][0], 3)}, ${f(Rr[1][0], 3)}, 0): the direction of the hand’s x-axis, in {s}. It points along the last link at angle θ₁ + θ₂ + θ₃ = ${SL.deg(th[0] + th[1] + th[2])}, so it is (cos, sin, 0) of that angle.`,
+      `<b>Column 2 of R</b> = (${f(Rr[0][1], 3)}, ${f(Rr[1][1], 3)}, 0): the hand’s y-axis, 90° further. <b>Column 3</b> = (0, 0, 1): z stays out of the screen.`,
+      `<b>p</b> = (${f(p[0], 3)}, ${f(p[1], 3)}, 0) m: where the hand is.`,
+      `<b>The bottom row (0, 0, 0, 1)</b> carries no information. It is there so that a point written as (x, y, z, 1) is moved by one multiplication: T·(p_b, 1) = (R p_b + p, 1), “turn, then shift”.`,
+      `Subscripts read “seen from first, the thing second”: T_sb = {b} seen from {s}. T_bs = T_sb⁻¹ is {s} seen from the hand.`])}`);
+    // 2 ------------------------------------------------------------------ M
+    rows.push(`${P('Set every joint to zero (grey arm). The arm lies straight along x_s, and {b} is parallel to {s} at the tip:')}
+${E(mat(M, 2, 'M'))}
+${ul([`R = I because at home {b}’s axes point the same way as {s}’s.`,
+      `p = (${f(L[0], 1)} + ${f(L[1], 1)} + ${f(L[2], 1)}, 0, 0) = (${f(LT, 1)}, 0, 0): the total length along x.`,
+      'M is a <b>constant</b>. You write it once, by looking at a drawing of the robot at home. Every other pose is “M, moved by the joints”.',
+      'Choice: “home” is wherever you decide the zero of each joint is. A different zero gives a different M and different S_i, and the same T(θ) for the same physical arm.'])}`);
+    // 3 ------------------------------------------------------------------ S_i
+    rows.push(`${P('<b>For a revolute joint you need two things</b>, both read from the home drawing in {s} numbers: ω̂, the unit direction of the axis, and q, any point on the axis. Here every axis points out of the screen, ω̂ = ẑ = (0, 0, 1), through the joint centres:')}
+${E(S.map((Si, i) => `joint ${i + 1}: ω̂ = (0, 0, 1), q${sb[i]} = (${f(XJ[i], 1)}, 0, 0)  →  S${sb[i]} = (ω̂ | −ω̂ × q${sb[i]}) = ${v6(Si, 2)}`).join('\n'))}
+${P('<b>Why v = −ω̂ × q?</b> S is “the twist when the joint turns at 1 rad/s”. The linear part v of a twist is defined as the velocity of the body point that is <b>at {s}’s origin right now</b> (page 122). Imagine the moving link extended out to the origin, like an invisible plate.')}
+${ul(['A point at position r, spinning about an axis through q at angular velocity ω, moves with velocity ω × (r − q). (School: speed = ω × lever, the lever measured from the axis.)',
+      'For the point at the origin, r = 0: v = ω × (0 − q) = −ω × q. With ω = ω̂ at 1 rad/s that is −ω̂ × q.',
+      `Joint 2: −ẑ × (${f(XJ[1], 1)}, 0, 0) = −(0, ${f(XJ[1], 1)}, 0) = (0, −${f(XJ[1], 1)}, 0). The origin is ${f(XJ[1], 1)} m to the left of joint 2, so turning counter-clockwise moves it downward at ${f(XJ[1], 1)} m/s. Blue arrows at the origin.`,
+      'Joint 1 sits at the origin, so the lever is zero and v = 0: the origin point just spins in place.',
+      'For a prismatic joint (a slider) there is no turning: ω = 0 and v = the unit slide direction. Same six-number format.'])}
+${BOX('<b>The arm is not moving here.</b> S_i is only the “shape” of joint i’s motion, read at home. It is a velocity per unit θ̇, which is why it can be multiplied by an angle θ in the next steps.')}`);
+    // 4 ------------------------------------------------------------------ [S]
+    const W = MR.skew([0, 0, 1]);
+    rows.push(`${P('<b>The bracket turns 3 numbers into a 3×3 matrix</b> that does the cross product:')}
+${E(`[ω] = [  0   −ω_z   ω_y ]          [ω] p = ω × p
+      [  ω_z   0   −ω_x ]
+      [ −ω_y  ω_x    0  ]
+
+[ẑ] = ${mat(W, 0).split('\n').join('\n      ')}      check: [ẑ](1, 0, 0) = (0, 1, 0) = ẑ × x̂ ✓`)}
+${P('<b>And six numbers into a 4×4 matrix</b>: [ω] top-left, v top-right, a row of zeros at the bottom.')}
+${E(`[S] = [ [ω]  v ]
+      [  0   0 ]
+
+${mat(br(S[1]), 1, '[S₂]')}`)}
+${ul(['Why bother? With [S], the motion of a point (x, y, z, 1) at unit joint speed is d/dt (r, 1) = [S](r, 1) = (ω × r + v, 0). Check: ω × r + v = ω × r − ω × q = ω × (r − q). The same formula as step 3, now as a matrix product.',
+      'A linear differential equation ẋ = A x has the solution x(θ) = e^{Aθ} x(0). With A = [S] this is the next step.'])}`);
+    // 5 ------------------------------------------------------------------ exponential
+    const th2 = th[1], R2 = MR.expRot([0, 0, 1], th2), E2 = s.Ex[1], Gv = MR.pof(E2);
+    const IminusR_q = MR.sub([XJ[1], 0, 0], MR.mv(R2, [XJ[1], 0, 0]));
+    rows.push(`${P('<b>What it means.</b> Every point of the moving link follows d/dt (r, 1) = [S](r, 1) for “time” θ. The solution of a linear equation is an exponential, so after riding the screw by θ every point has been moved by the 4×4 matrix e^{[S]θ}.')}
+${P('<b>The closed form</b> (page 123): the power series of the exponential sums up to')}
+${E(`e^{[S]θ} = [ e^{[ω]θ}   G(θ) v ]        e^{[ω]θ} = I + sin θ [ω] + (1 − cos θ) [ω]²    (Rodrigues)
+           [   0         1    ]        G(θ)    = I θ + (1 − cos θ) [ω] + (θ − sin θ) [ω]²`)}
+${P(`<b>Joint 2 alone, θ₂ = ${SL.deg(th2)}</b> (the picture shows the arm with only joint 2 turned):`)}
+${E(mat(E2, 3, 'e^{[S₂]θ₂}'))}
+${ul([`Top-left = rotation by θ₂ about z: (cos θ₂, −sin θ₂; sin θ₂, cos θ₂) = (${f(R2[0][0], 3)}, ${f(R2[0][1], 3)}; ${f(R2[1][0], 3)}, ${f(R2[1][1], 3)}).`,
+      `Top-right = G(θ₂) v₂ = (${f(Gv[0], 3)}, ${f(Gv[1], 3)}, 0).`,
+      `<b>Plain-geometry check.</b> Turning about a point q (not the origin) = shift q to the origin, turn, shift back. That moves the origin by (I − R) q = (${f(IminusR_q[0], 3)}, ${f(IminusR_q[1], 3)}, 0). Same numbers as G(θ)v. The exponential is “rotate about the joint”, nothing more.`,
+      'For a slider (ω = 0) both formulas collapse to R = I, p = v θ: slide by θ along v.'])}
+${BOX('<b>Read it as an operator.</b> e^{[S]θ} is a “displace” matrix (page 122, use 3): multiplied on the <b>left</b> of a pose, it moves that pose about the axis S, which is written in {s}. The dashed orange curve is the path of the hand frame as θ₂ grows.')}`);
+    // 6 ------------------------------------------------------------------ joint 3 only
+    rows.push(`${E(`e^{[S₃]θ₃} M     with θ₃ = ${SL.deg(th[2])}
+
+${mat(s.Ex[2], 3, 'e^{[S₃]θ₃}')}
+
+${mat(s.P3, 3, 'e^{[S₃]θ₃}M')}`)}
+${ul([`Start from the hand at home (M) and turn only the last joint.`,
+      `Joints 1 and 2 are still at zero, so the drawing <b>is</b> the home drawing everywhere except the last link. Joint 3’s axis is exactly where we read it in step 3: through q₃ = (${f(XJ[2], 1)}, 0, 0). So S₃ is the correct axis to use.`,
+      `Check: the hand is the link’s end, ${f(L[2], 1)} m from joint 3 at angle θ₃: (${f(XJ[2], 1)} + ${f(L[2], 1)} cos θ₃, ${f(L[2], 1)} sin θ₃) = (${f(XJ[2] + L[2] * Math.cos(th[2]), 3)}, ${f(L[2] * Math.sin(th[2]), 3)}). Same as the p column.`,
+      'Why start with the last joint? Because it is the only one whose axis we know right now: no other joint has moved it.'])}`);
+    // 7 ------------------------------------------------------------------ joint 2
+    rows.push(`${E(`e^{[S₂]θ₂} (e^{[S₃]θ₃} M)     with θ₂ = ${SL.deg(th[1])}
+
+${mat(s.P2, 3, 'e^{[S₂]θ₂}e^{[S₃]θ₃}M')}`)}
+${ul(['Multiplying on the left by e^{[S₂]θ₂} turns <b>everything that comes after joint 2</b> (link 2, joint 3, link 3, the hand) rigidly about joint 2’s axis. The bend at joint 3 is kept, just carried along.',
+      `Joint 2’s axis has not been moved by anything yet: joint 1 is still at zero. So S₂ (through q₂ = (${f(XJ[1], 1)}, 0, 0)) is still the true axis.`,
+      `Notice what we did <b>not</b> need: the new position of joint 3’s axis. Joint 3 was applied first, while its axis was still at home, and joint 2 then moved the whole result.`,
+      `Hand angle so far: θ₂ + θ₃ = ${SL.deg(th[1] + th[2])} (atan2 of column 1 of R: ${SL.deg(ang(s.P2))}).`])}`);
+    // 8 ------------------------------------------------------------------ full T
+    const xg = L[0] * Math.cos(th[0]) + L[1] * Math.cos(th[0] + th[1]) + L[2] * Math.cos(th[0] + th[1] + th[2]);
+    const yg = L[0] * Math.sin(th[0]) + L[1] * Math.sin(th[0] + th[1]) + L[2] * Math.sin(th[0] + th[1] + th[2]);
+    rows.push(`${E(`T(θ) = e^{[S₁]θ₁} e^{[S₂]θ₂} e^{[S₃]θ₃} M
+
+${mat(s.Ex[0], 3, 'e^{[S₁]θ₁}')}
+
+${mat(T, 3, 'T(θ)')}`)}
+${ul([`Joint 1 is at the origin, so e^{[S₁]θ₁} is a pure rotation by θ₁ (its p column is 0). It turns the whole arm.`,
+      `<b>Check against school trigonometry.</b> x = L₁cos θ₁ + L₂cos(θ₁+θ₂) + L₃cos(θ₁+θ₂+θ₃) = ${f(xg, 4)}, y = L₁sin θ₁ + … = ${f(yg, 4)}. The p column says (${f(p[0], 4)}, ${f(p[1], 4)}). ✓`,
+      `Hand angle = θ₁ + θ₂ + θ₃ = ${SL.deg(th[0] + th[1] + th[2])}: column 1 of R is (cos, sin) of it. ✓`,
+      'For a planar arm, trigonometry is quicker. The point of the exponential form is that it does not change for a 3-D arm with tilted axes and sliders: you only read ω̂ and q off a home drawing.'])}`);
+    // 9 ------------------------------------------------------------------ order
+    const sw = MR.mul(MR.mul(s.Ex[1], s.Ex[0]), MR.mul(s.Ex[2], M)), d = MR.norm(MR.sub(MR.pof(sw), p));
+    rows.push(`${P('<b>Matrix products do not commute.</b> Swap the first two factors:')}
+${E(`e^{[S₁]θ₁} e^{[S₂]θ₂} e^{[S₃]θ₃} M  → hand at (${f(p[0], 3)}, ${f(p[1], 3)})
+e^{[S₂]θ₂} e^{[S₁]θ₁} e^{[S₃]θ₃} M  → hand at (${f(sw[0][3], 3)}, ${f(sw[1][3], 3)})     (red ring; ${f(d, 3)} m away)`)}
+${ul(['The swapped product means “turn about joint 1, then turn everything about the point where joint 2 <i>was at home</i>”. But after joint 1 has turned, joint 2 is no longer there. Wrong arm.',
+      '<b>Right to left</b> (the way we built it): apply the joint farthest from the base first. Each new factor on the left moves all the already-moved parts rigidly, and its own axis has not been disturbed yet. So <b>home axes are always enough</b>.',
+      '<b>Left to right</b> (another valid reading of the same product): turn joint 1 first; then joint 2’s axis has moved, but e^{[S₂]θ₂} is applied “inside” e^{[S₁]θ₁}, i.e. in the frame that joint 1 has already turned. Both readings give the same T. Only the order of the factors is fixed.',
+      'Try “Only joint 2 = 90°” and then add θ₁: the red ring and the real hand separate as soon as θ₁ ≠ 0 and θ₂ ≠ 0. With either one at 0 the two products agree.'])}`);
+    // 10 ----------------------------------------------------------------- body form
+    rows.push(`${P('<b>Body screws.</b> The same three joint axes, but written in the hand frame {b} at home, the way someone sitting in the hand would describe them. Changing a twist’s frame is the adjoint (page 122): S_b = [Ad_{T_bs}]S_s, and at home T_bs = M⁻¹:')}
+${E(B.map((Bi, i) => `B${sb[i]} = [Ad_{M⁻¹}] S${sb[i]} = ${v6(Bi, 2)}`).join('\n'))}
+${ul([`Read B₁ like step 3, but from the hand: joint 1 is ${f(LT, 1)} m behind the hand along −x_b, so turning it at 1 rad/s moves the hand’s origin at ${f(LT, 1)} m/s along +y_b. v = (0, ${f(B[0][4], 1)}, 0). ✓`])}
+${E(`T(θ) = M e^{[B₁]θ₁} e^{[B₂]θ₂} e^{[B₃]θ₃}
+
+${mat(s.Tb, 3, 'M e^{[B]θ}…')}      difference from the space form: ${f(Math.max(...T.flat().map((x, i) => Math.abs(x - s.Tb.flat()[i]))), 10)} ✓`)}
+${P('<b>Why both forms agree</b>, in three lines:')}
+${ul(['[B] = M⁻¹[S]M (that is what the adjoint does to the matrix form).',
+      'Powers telescope: (M⁻¹[S]M)ⁿ = M⁻¹[S]ⁿM, so the whole series does too: e^{M⁻¹[S]Mθ} = M⁻¹e^{[S]θ}M.',
+      'So M e^{[B₁]θ₁}e^{[B₂]θ₂}e^{[B₃]θ₃} = M·M⁻¹e^{[S₁]θ₁}M·M⁻¹e^{[S₂]θ₂}M·M⁻¹e^{[S₃]θ₃}M = e^{[S₁]θ₁}e^{[S₂]θ₂}e^{[S₃]θ₃}M. Every M M⁻¹ cancels.',
+      '<b>Left vs right</b> (page 123): exponentials on the left of M use axes written in {s}; on the right they use axes written in the moving frame. This is exactly the rule used for T_{i,i−1} = e^{−[A_i]θ_i}M_{i,i−1} in the Newton–Euler lab.'])}`);
+    // 11 ----------------------------------------------------------------- bridge
+    rows.push(`${P('<b>Nothing in the recipe is special about the hand.</b> Put a frame {i} at the centre of link i instead (pink frames), find its home pose, and use only the joints that come before it:')}
+${E(Mc.map((Mi, i) => `M${sb[i]} = home pose of {${i + 1}}: R = I, p = (${f(Mi[0][3], 2)}, 0, 0)`).join('\n') + `
+
+T₀,₁(θ) = e^{[S₁]θ₁} M₁
+T₀,₂(θ) = e^{[S₁]θ₁} e^{[S₂]θ₂} M₂
+T₀,₃(θ) = e^{[S₁]θ₁} e^{[S₂]θ₂} e^{[S₃]θ₃} M₃`)}
+${ul(['Joint 3 does not move link 2’s centre, so it does not appear in T₀,₂. Each frame only feels the joints between it and the base.',
+      `These M_i are the ones in the Newton–Euler lab (after page 137). There the book stores neighbours, M_{i,i−1} = M_i⁻¹M_{i−1}, e.g. M₂,₁ = M₂⁻¹M₁ = shift by (${f(Mc[0][0][3] - Mc[1][0][3], 2)}, 0, 0).`,
+      'And A_i = [Ad_{M_i⁻¹}]S_i there is B_i from step 10 with {i} in place of {b}: “joint i’s axis seen from its own link”.'])}`);
+    // 12 ----------------------------------------------------------------- summary
+    rows.push(`${P('<b>Forward kinematics of any open chain, in four steps:</b>')}
+${SL.ol(['Draw the robot at home (all θ = 0). Choose {s} and {b}.',
+      'Write M = T_sb at home.',
+      'For each joint read S_i in {s}: revolute (ω̂, −ω̂ × q), prismatic (0, v̂).',
+      'Multiply T(θ) = e^{[S₁]θ₁} ⋯ e^{[S_n]θ_n} M. (Or use B_i = [Ad_{M⁻¹}]S_i and T = M e^{[B₁]θ₁} ⋯ e^{[B_n]θ_n}.)'])}
+${tbl(['object', 'here (live)'], [
+  ['M', `shift by (${f(LT, 1)}, 0, 0)`],
+  ['S₁, S₂, S₃', S.map(x => v6(x, 1)).join('<br>')],
+  ['T(θ): p', `(${f(p[0], 3)}, ${f(p[1], 3)}, 0) m`],
+  ['T(θ): hand angle', SL.deg(ang(T))],
+])}
+${ul(['Next: differentiate T(θ) and you get the Jacobian (page 125): column i of the space Jacobian is S_i moved by the joints before it.',
+      'The same M, S, e^{[S]θ} reappear in dynamics as M_i, A_i and T_{i,i−1}.'])}`);
+    return head + rows[St];
+  },
+  stats() { const s = st(); return `<span><b>hand p</b>${vs(MR.pof(s.T).slice(0, 2), 3)} m</span><span><b>hand angle</b>${SL.deg(ang(s.T))}</span>`; },
+});
+</script>
+</body></html>

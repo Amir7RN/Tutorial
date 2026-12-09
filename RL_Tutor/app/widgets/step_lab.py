@@ -101,6 +101,7 @@ STEP_LABS = {
     "ScrewMotionPage": ("screw_motion.html", "ride a screw, PoE, and wrenches"),
     # kinematics
     "PoEPage": ("poe.html", "forward kinematics, one exponential at a time"),
+    "ForwardKinematicsExplainedPage": ("fk_explained.html", "forward kinematics, every symbol and every line"),
     "JacobianPage": ("jacobian.html", "the space Jacobian, column by column"),
     "RRPRWorkshopPage": ("workshop1.html", "what your C++ functions compute, step by step"),
     "StaticsPage": ("statics.html", "τ = Jᵀ F: from a hand force to joint torques"),
@@ -119,6 +120,7 @@ STEP_LABS = {
     "InverseDynamicsPage": ("inverse_dynamics.html", "a quintic move: torque term by term"),
     "ForwardDynamicsPage": ("forward_dynamics.html", "one simulation tick, then many"),
     "TaskDynamicsPage": ("task_dynamics.html", "the mass the hand feels: Λ, μ and p"),
+    "TaskSpaceExplainedPage": ("task_space_explained.html", "task space: kinematics and dynamics, every line"),
     "ConstrainedDynamicsPage": ("constrained.html", "a hand on a wall: the multiplier is the contact force"),
 }
 
