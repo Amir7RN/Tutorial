@@ -115,6 +115,7 @@ STEP_LABS = {
     "VelocityProductPage": ("jdot_velocity_product.html", "J̇ and the velocity-product term on a 3R arm"),
     "MassMatrixPage": ("mass_matrix.html", "the mass matrix: circles, ellipses and energy"),
     "NewtonEulerPage": ("newton_euler.html", "recursive Newton–Euler, one pass at a time"),
+    "NewtonEulerExplainedPage": ("rnea_explained.html", "Newton–Euler, every symbol and every line"),
     "InverseDynamicsPage": ("inverse_dynamics.html", "a quintic move: torque term by term"),
     "ForwardDynamicsPage": ("forward_dynamics.html", "one simulation tick, then many"),
     "TaskDynamicsPage": ("task_dynamics.html", "the mass the hand feels: Λ, μ and p"),

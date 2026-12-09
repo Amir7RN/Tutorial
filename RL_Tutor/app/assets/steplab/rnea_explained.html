@@ -1,0 +1,366 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Newton–Euler, Every Symbol and Every Line</title>
+<link rel="stylesheet" href="steplab.css">
+<script src="mr.js"></script><script src="steplab.js"></script><script src="rnea6.js"></script>
+<style>
+table.d{border-collapse:collapse;font-size:.82rem;margin:4px 0 9px;width:100%}
+table.d td,table.d th{border-bottom:1px solid var(--line);padding:3px 6px;text-align:left;vertical-align:top}
+table.d th{color:var(--muted)}
+.box{border-left:3px solid var(--a);padding:2px 0 2px 9px;margin:4px 0 9px}
+.warn{border-left:3px solid var(--b);padding:2px 0 2px 9px;margin:4px 0 9px}
+.steps{gap:2px}.step{padding:2px 8px}.step b{font-size:.82rem}.step .t{font-size:.82rem}
+</style>
+</head><body>
+<script>
+/* The recursive Newton–Euler algorithm (Modern Robotics 8.3) again, on the same
+   planar 3R arm of rods as page 137's lab, but with every symbol tied back to
+   the kinematics pages (T, R, p, M, S, B, V, Ad, F) and every line derived.
+   Numbers come from rnea6.js (6-D, book notation) and are checked against the
+   planar formulas in mr.js. */
+const L = [1, .8, .6], MS = [2, 1.5, 1];
+const R = R6.build(L, MS), arm = MR.arm({ L, m: MS });
+const f = SL.f, vs = SL.vs, E = SL.eq, ul = SL.ul, v6 = R6.v6, mat = SL.mat;
+const sb = ['₁', '₂', '₃', '₄'], sbm = ['₀', '₁', '₂', '₃'];
+const XJ = [0, L[0], L[0] + L[1]];                                   // joint i on the x-axis at home
+const S = XJ.map(x => MR.screw([0, 0, 1], [x, 0, 0]));               // space screw axes S_i (page 124)
+const st = () => {
+  const v = SL.v, th = [v.q1, v.q2, v.q3].map(x => x * Math.PI / 180);
+  const thd = [v.d1, v.d2, v.d3].map(x => x / 10), thdd = [v.a1, v.a2, v.a3].map(x => x / 10), fw = [v.fx, v.fy];
+  const tr = R6.rnea(R, th, thd, thdd, { ftipWorld: fw }), G = R6.geom(R, th);
+  const chk = MR.rnea(arm, th, thd, thdd, { ftip: fw });
+  return { th, thd, thdd, fw, tr, G, chk };
+};
+const rot = (a, p) => [Math.cos(a) * p[0] - Math.sin(a) * p[1], Math.sin(a) * p[0] + Math.cos(a) * p[1]];
+const tbl = (head, rows) => `<table class="d"><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;
+const P = s => `<p>${s}</p>`, BOX = s => `<div class="box">${s}</div>`, WARN = s => `<div class="warn">${s}</div>`;
+// classical centre-of-mass acceleration of link i, in {i}: v̇ + ω × v (still includes the fake +g)
+const acom = (tr, i) => { const V = tr.V[i], Vd = tr.Vd[i], w = V[2]; return [Vd[3] - w * V[4], Vd[4] + w * V[3]]; };
+
+const steps = [
+  ['Dictionary: old symbols, new symbols', 'Which letters keep the meaning they had in kinematics (pages 122–127), which are new, and which letters are reused for something different.'],
+  ['Frames {0} … {4}, and the words i − 1, i, i + 1', 'Where each frame is glued, why at the centre of mass, and what “parent” and “child” mean in the two passes.'],
+  ['M again: home poses, now one per link', 'M_i is the kinematics M for frame {i}. The algorithm only ever needs the home pose of a neighbour, M_{i,i−1} = M_i⁻¹ M_{i−1}.'],
+  ['A_i: the joint’s screw axis, seen from {i}', 'Start from S_i of the PoE page, move it into {i} exactly like B_i = [Ad_{M⁻¹}]S_i. Then read the six numbers as a velocity.'],
+  ['𝒢_i, the wrench, and one body’s F = ma', 'The 6×6 spatial inertia, the twist–wrench pair, and the one-body law F = 𝒢V̇ − [ad_V]ᵀ𝒢V, unpacked into f = m·a and m_z = I·α.'],
+  ['Start values: V₀, V̇₀ (gravity) and F₄ = F_tip', 'The base does not move, gravity becomes an upward base acceleration, and the tip wrench is the last link’s “child”.'],
+  ['Forward i = 1, line 1: T₁,₀ = e^{−[A₁]θ₁} M₁,₀', 'Where frame {0} is, seen from frame {1}, right now. Derived from the PoE body form and one matrix inverse.'],
+  ['Forward i = 1, line 2: V₁ = [Ad_{T₁,₀}]V₀ + A₁θ̇₁', 'Twist of link 1 = parent’s twist moved into {1} + what joint 1 adds. Why the adjoint, why a plus.'],
+  ['Forward i = 1, line 3: V̇₁', 'Differentiate line 2 with the product rule. Three terms: parent’s acceleration, a velocity-product term, this joint’s acceleration.'],
+  ['Forward i = 2: the three lines again', 'Same lines, now the parent moves, so every term is non-zero. The velocity-product term appears for the first time.'],
+  ['Forward i = 3: the last link', 'Same again. The forward pass is finished: every V_i and V̇_i is known in its own frame.'],
+  ['Backward i = 3, line 1: F₃ from a free-body diagram', 'Cut link 3 out, list every wrench acting on it, apply the one-body law. Rearranged, that is the book’s backward line.'],
+  ['Backward i = 3, line 2: τ₃ = A₃ᵀF₃', 'Only the part of F₃ that does work through joint 3 must come from the motor. Derived from power.'],
+  ['Backward i = 2: F₂ and τ₂', 'Link 2 carries its child (link 3) plus itself. The child’s wrench is turned into {2} and gains a lever arm.'],
+  ['Backward i = 1: F₁ and τ₁', 'Link 1 carries everything. F₁ is what the base mount pushes into the robot.'],
+  ['Result: τ, the check, and what τ is made of', 'Compare with the planar formulas, and read τ = Mθ̈ + c + g out of the same algorithm.'],
+];
+// which link is "current" in each step
+const CUR = { 6: 0, 7: 0, 8: 0, 9: 1, 10: 2, 11: 2, 12: 2, 13: 1, 14: 0 };
+
+SL.app({
+  title: 'Newton–Euler, every symbol and every line',
+  sub: 'Same arm and same algorithm as page 137’s lab, but slow: each symbol is tied back to the kinematics pages, and each line is derived before it is used. Every number is live.',
+  view: '2d',
+  legend: [['--a', 'centre-of-mass velocity'], ['--d', 'centre-of-mass acceleration (incl. fake +g)'], ['--bad', 'force link i−1 → link i'], ['--b', 'tip ↔ world'], ['--c', 'joint torque τ_i'], ['--e', 'current link / frame']],
+  controls: [
+    { id: 'q1', label: 'θ₁', min: -180, max: 180, value: 20, fmt: x => x + '°' },
+    { id: 'q2', label: 'θ₂', min: -180, max: 180, value: 50, fmt: x => x + '°' },
+    { id: 'q3', label: 'θ₃', min: -180, max: 180, value: -40, fmt: x => x + '°' },
+    { id: 'd1', label: 'θ̇₁', min: -30, max: 30, value: 10, fmt: x => f(x / 10, 1) + ' rad/s' },
+    { id: 'd2', label: 'θ̇₂', min: -30, max: 30, value: 5, fmt: x => f(x / 10, 1) + ' rad/s' },
+    { id: 'd3', label: 'θ̇₃', min: -30, max: 30, value: 0, fmt: x => f(x / 10, 1) + ' rad/s' },
+    { id: 'a1', label: 'θ̈₁', min: -50, max: 50, value: 0, fmt: x => f(x / 10, 1) + ' rad/s²' },
+    { id: 'a2', label: 'θ̈₂', min: -50, max: 50, value: 0, fmt: x => f(x / 10, 1) + ' rad/s²' },
+    { id: 'a3', label: 'θ̈₃', min: -50, max: 50, value: 0, fmt: x => f(x / 10, 1) + ' rad/s²' },
+    { id: 'fx', label: 'tip pushes world, fₓ', min: -20, max: 20, value: 0, fmt: x => x + ' N' },
+    { id: 'fy', label: 'tip pushes world, f_y', min: -20, max: 20, value: 0, fmt: x => x + ' N' },
+  ],
+  buttons: [
+    { label: 'Gravity only', onclick: () => { ['d1', 'd2', 'd3', 'a1', 'a2', 'a3', 'fx', 'fy'].forEach(k => SL.setControl(k, 0)); SL.redraw(); } },
+    { label: 'Spin, no gravity load', onclick: () => { SL.setControl('d1', 15); SL.setControl('d2', -10); SL.setControl('d3', 8); SL.redraw(); } },
+    { label: 'Home pose (θ = 0)', onclick: () => { ['q1', 'q2', 'q3'].forEach(k => SL.setControl(k, 0)); SL.redraw(); } },
+  ],
+  steps,
+  draw(Pl) {
+    const s = st(), St = SL.st, t = SL.ease(SL.anim), tr = s.tr, G = s.G;
+    const A = Pl.panel(0, 0, 1, 1, [-2.6, 2.6, -2.2, 2.4]);
+    A.grid(.5); A.axes();
+    const cur = CUR[St] === undefined ? -1 : CUR[St];
+    const tri = (p, a, lab, cl) => { A.arrow(p, MR.scl([Math.cos(a), Math.sin(a)], .22), cl, 1.5); A.arrow(p, MR.scl([-Math.sin(a), Math.cos(a)], .22), cl, 1.5); A.text(p, lab, cl, -16, 14, { size: 12 }); };
+    if (St === 2) {                                   // home pose: ghost arm along x, frames at M_i
+      const H = R6.geom(R, [0, 0, 0]);
+      A.arm(H.P, { ghost: true });
+      H.C.forEach((c, i) => { A.dot(c, 4, '--e'); tri(c, 0, 'M' + sb[i], '--e'); });
+      tri(H.P[3], 0, 'M' + sb[3], '--e');
+      A.text([0, -.35], 'home: θ = 0, every frame parallel to {0}', '--muted', 0, 0, { size: 12 });
+    }
+    A.arm(G.P);
+    if (cur >= 0) A.line(G.P[cur], G.P[cur + 1], '--e', 5);
+    G.C.forEach((c, i) => { A.dot(c, 4, '--ink'); tri(c, G.ang[i], '{' + (i + 1) + '}', i === cur || St === 1 ? '--e' : '--grey'); });
+    tri(G.P[3], G.ang[2], '{4}', St === 1 || St === 11 ? '--e' : '--grey'); tri([0, 0], 0, '{0}', St === 1 || St === 6 ? '--e' : '--grey');
+    if (St === 1) {                                   // name parent / child around link 2
+      A.text(G.C[0], 'i−1 (parent)', '--muted', 8, 30, { size: 12 });
+      A.text(G.C[1], 'i', '--e', 8, 30, { size: 12 });
+      A.text(G.C[2], 'i+1 (child)', '--muted', 8, 30, { size: 12 });
+    }
+    if (St === 3) {                                   // A_i: COM velocity for θ̇_i = 1, others frozen
+      for (let i = 0; i < 3; i++) {
+        const u = rot(G.ang[i], [0, R.r[i]]);
+        A.arrow(G.C[i], MR.scl(u, .6 * t), '--a', 2.5, 'A' + sb[i] + ' lin.');
+        A.arc(G.P[i], 22, G.ang[i] - .5, G.ang[i] + .5, '--e', 2);
+      }
+    }
+    if (St === 5) { A.arrow([-.6, -.2], [0, 1.1 * t], '--d', 3.5, 'V̇₀: base “accelerates up” at g');
+      if (MR.norm(s.fw) > 0) A.arrow(G.P[3], MR.scl(s.fw, 2 / 45), '--b', 3, 'F_tip'); }
+    const kv = .35, ka = .045, kf = 1 / 45;
+    // forward pass arrows
+    const nOut = St >= 6 && St <= 8 ? 1 : St === 9 ? 2 : St === 10 ? 3 : 0;
+    for (let i = 0; i < nOut; i++) {
+      const g = i === cur ? t : 1, V = tr.V[i];
+      const vel = rot(G.ang[i], [V[3], V[4]]), acc = rot(G.ang[i], acom(tr, i));
+      if (St !== 6) A.arrow(G.C[i], MR.scl(vel, kv * g), '--a', 2.5, 'v' + sb[i]);
+      if (St >= 8) A.arrow(G.C[i], MR.scl(acc, ka * g), '--d', 2.5, 'a' + sb[i], [5, 3]);
+    }
+    // backward pass
+    if (St >= 11) {
+      if (St === 11 || St === 12) {                   // free-body diagram of link 3
+        const ftipW = s.fw, Fi = tr.F[2], fw3 = rot(G.ang[2], [Fi[3], Fi[4]]);
+        const kb = 2 * kf;                            // free-body diagram drawn 2× larger
+        if (MR.norm(ftipW) > 0) A.arrow(G.P[3], MR.scl(ftipW, -kb * t), '--b', 3, '−F_tip', null, 8, -6);
+        A.arrow(G.P[2], MR.scl(fw3, kb * t), '--bad', 3.5, 'f₃', null, -26, 16);
+        A.arrow(G.C[2], MR.scl(rot(G.ang[2], acom(tr, 2)), MS[2] * kb * t), '--d', 2.5, 'm₃a₃', [5, 3]);
+        A.text([-2.4, -1.9], 'free body of link 3 (forces 2× larger): f₃ + (−F_tip) = m₃a₃', '--muted', 0, 0, { size: 12 });
+      } else if (MR.norm(s.fw) > 0) A.arrow(G.P[3], MR.scl(s.fw, kf * 2), '--b', 3, 'F_tip');
+      const from = St >= 15 ? 0 : St === 14 ? 0 : St === 13 ? 1 : 2;
+      for (let i = 2; i >= from; i--) {
+        if ((St === 11) && i === 2) continue;
+        const g = i === cur ? t : 1, Fi = tr.F[i], fwd = rot(G.ang[i], [Fi[3], Fi[4]]);
+        if (!(St === 12 && i === 2)) A.arrow(G.P[i], MR.scl(fwd, kf * g), '--bad', 3, 'f' + sb[i], null, 8, 16);
+        if (St === 11) continue;
+        const tau = tr.tau[i], a0 = G.ang[i] - .7;
+        A.arc(G.P[i], 30, a0, a0 + Math.max(-2.6, Math.min(2.6, tau / 12)) * g, '--c', 3, true, 'τ' + sb[i] + '=' + f(tau, 2));
+      }
+    }
+  },
+  math(St) {
+    const s = st(), tr = s.tr, fw = tr.fw, bw = tr.bw, th = s.th, thd = s.thd, thdd = s.thdd;
+    const head = `<p class="cg">L = ${vs(L, 1)} m, m = ${vs(MS, 1)} kg, uniform rods. θ = (${th.map(SL.deg).join(', ')}), θ̇ = ${vs(thd, 1)} rad/s, θ̈ = ${vs(thdd, 1)} rad/s². Six-number vectors are written (angular | linear), exactly as on page 122.</p>`;
+
+    /* ---------- the three forward lines for link i, with a level of detail ---------- */
+    const line1 = (i, full) => {
+      const T = tr.T[i], Rr = MR.Rof(T), p = MR.pof(T);
+      return `${E(`T${sb[i]},${sbm[i]} = e^{−[A${sb[i]}]θ${sb[i]}} · M${sb[i]},${sbm[i]}        θ${sb[i]} = ${SL.deg(th[i])}
+
+${mat(MR.expTwist(R.A[i], -th[i]), 3, 'e^{−[A' + sb[i] + ']θ' + sb[i] + '}')}
+
+${mat(R.Mrel[i], 3, 'M' + sb[i] + ',' + sbm[i])}
+
+${mat(T, 3, 'T' + sb[i] + ',' + sbm[i])}`)}
+${ul([`<b>How to read it</b> (page 122, T = (R, p)): T${sb[i]},${sbm[i]} is frame {${i}} <i>seen from</i> frame {${i + 1}}. Its R (top-left 3×3) says how {${i}}’s axes look from {${i + 1}}: a turn of ${SL.deg(Math.atan2(Rr[1][0], Rr[0][0]))} about z, which is −θ${sb[i]}. Its p (top-right column) = (${f(p[0], 3)}, ${f(p[1], 3)}, 0) is where {${i}}’s origin sits, measured along {${i + 1}}’s axes.`,
+        i === 0 ? `Check by eye: {0}’s origin is ON joint 1’s axis, so turning joint 1 cannot move it relative to the joint. From {1} it is always ${f(R.r[0], 2)} m straight behind, p = (−${f(R.r[0], 2)}, 0, 0), whatever θ₁ is. Only R changes.`
+                : `{${i}}’s origin (the COM of link ${i}) is NOT on joint ${i + 1}’s axis: it sits ${f(R.r[i - 1], 2)} m before the joint, and the joint is ${f(R.r[i], 2)} m behind {${i + 1}}. Turning joint ${i + 1} swings it around the joint, so p changes with θ${sb[i]}. At θ${sb[i]} = 0 it is (−${f(R.r[i - 1] + R.r[i], 2)}, 0, 0), the M${sb[i]},${sbm[i]} value.`])}
+${full ? `<p><b>Why this formula? Derived in three lines.</b></p>
+${ul([`<b>(1) At home</b> (θ${sb[i]} = 0) the answer is the constant M${sb[i]},${sbm[i]} from step 2.`,
+      `<b>(2) Turn joint ${i + 1}.</b> Link ${i + 1}, and frame {${i + 1}} glued to it, turns about the joint axis. The axis is written in the moving frame {${i + 1}} (that is A${sb[i]}), so the motion multiplies on the <b>right</b>, exactly like the PoE body form T = M e^{[B]θ} on page 124 (right = “about an axis written in the moving frame”, page 123):<br><span class="m">T${sbm[i]},${sb[i]} = M${sbm[i]},${sb[i]} · e^{[A${sb[i]}]θ${sb[i]}}</span>   ({${i + 1}} seen from {${i}})`,
+      `<b>(3) Flip it.</b> We want the reverse, {${i}} seen from {${i + 1}}, so invert. (XY)⁻¹ = Y⁻¹X⁻¹, and the inverse of “turn by θ” is “turn by −θ”:<br><span class="m">T${sb[i]},${sbm[i]} = (M${sbm[i]},${sb[i]} e^{[A${sb[i]}]θ${sb[i]}})⁻¹ = e^{−[A${sb[i]}]θ${sb[i]}} M${sb[i]},${sbm[i]}</span>`,
+      `Why do we want {${i}} seen from {${i + 1}} and not the other way? Because the next two lines move the parent’s twist <i>into</i> {${i + 1}}, and the rule V_a = [Ad_{T_ab}]V_b needs T with the target frame first.`])}` : ''}`;
+    };
+    const line2 = (i, full) => {
+      const Vprev = i ? `V${sbm[i]}` : 'V₀', Ad = tr.AdT[i];
+      return `${E(`V${sb[i]} = [Ad_{T${sb[i]},${sbm[i]}}] ${Vprev}  +  A${sb[i]} θ̇${sb[i]}
+   = [Ad] ${v6(i ? tr.V[i - 1] : [0, 0, 0, 0, 0, 0], 3)}  +  ${v6(R.A[i], 2)} × ${f(thd[i], 2)}
+   = ${v6(fw.VAd[i], 3)}   ← parent’s motion, written in {${i + 1}}
+   + ${v6(fw.Ath[i], 3)}   ← what joint ${i + 1} adds
+   = ${v6(tr.V[i], 3)}`)}
+${full ? `${E(`[Ad_T] = [ R     0 ]     R turns the numbers into {${i + 1}}'s axes,
+         [ [p]R  R ]     [p]R adds the lever-arm part
+
+${mat(Ad, 2, '[Ad_{T' + sb[i] + ',' + sbm[i] + '}]')}`)}
+<p><b>Why each piece.</b></p>
+${ul([`<b>V${sb[i]}</b> is the twist of link ${i + 1} written in its own frame {${i + 1}}: a body twist, like V_b on page 122. Its ω is the link’s spin rate; its v is the velocity of the body point at {${i + 1}}’s origin, which is the centre of mass. So v${sb[i]} is the COM velocity (blue arrow), written in {${i + 1}}’s axes.`,
+      `<b>[Ad_{T${sb[i]},${sbm[i]}}]${Vprev}</b>: the parent’s twist is written in the parent’s frame {${i}}. Before you can add two twists they must be in the same frame and use the same reference point. The rule from page 122, V_a = [Ad_{T_ab}]V_b with a = {${i + 1}}, b = {${i}}, does exactly that. Ad rotates ω and v with R, and the bottom-left [p]R adds ω × (lever): the point at {${i + 1}}’s origin is carried around by the parent’s spin.`,
+      `<b>+ A${sb[i]}θ̇${sb[i]}</b>: joint ${i + 1} makes link ${i + 1} move relative to its parent with twist A${sb[i]}θ̇${sb[i]} (unit screw × speed, the same “S θ̇ = V” as page 122). Relative motions of rigid bodies add once they are in one frame, just like spin rates add in the plane: ω${sb[i]} = ω${sbm[i]} + θ̇${sb[i]}.`,
+      `Check: ω_z of V${sb[i]} = ${f(tr.V[i][2], 2)} = ${th.slice(0, i + 1).map((_, k) => 'θ̇' + sb[k]).join(' + ')}. COM speed ${f(Math.hypot(tr.V[i][3], tr.V[i][4]), 3)} m/s.`,
+      i === 0 ? `Here V₀ = 0 (base is bolted down), so the first piece vanishes and V₁ = A₁θ̇₁: the COM moves sideways at r₁θ̇₁ = ${f(R.r[0], 2)} × ${f(thd[0], 2)} = ${f(R.r[0] * thd[0], 3)} m/s.` : `This is the step that makes it “recursive”: V${sbm[i]} was computed one step ago and is simply reused.`])}` : `${ul([`Parent’s twist V${sbm[i]} (from the previous step) moved into {${i + 1}} with Ad, plus joint ${i + 1}’s own A${sb[i]}θ̇${sb[i]}. ω_z = ${f(tr.V[i][2], 2)} = ${th.slice(0, i + 1).map((_, k) => 'θ̇' + sb[k]).join(' + ')}.`])}`}`;
+    };
+    const line3 = (i, full) => {
+      const Vdprev = i ? `V̇${sbm[i]}` : 'V̇₀', V = tr.V[i], w = V[2], r = R.r[i], ac = acom(tr, i);
+      const alt = MR.scl(MR.mv(MR.adSmall(R.A[i]), V), -thd[i]);
+      return `${E(`V̇${sb[i]} = [Ad_{T${sb[i]},${sbm[i]}}] ${Vdprev}  +  [ad_{V${sb[i]}}] A${sb[i]} θ̇${sb[i]}  +  A${sb[i]} θ̈${sb[i]}
+   = ${v6(fw.VdAd[i], 3)}   ← parent’s acceleration, in {${i + 1}} (incl. fake +g)
+   + ${v6(fw.adTerm[i], 3)}   ← velocity product
+   + ${v6(fw.Athdd[i], 3)}   ← this joint’s acceleration
+   = ${v6(tr.Vd[i], 3)}`)}
+${full ? `<p><b>Where the line comes from: differentiate line 2.</b></p>
+${E(`d/dt V${sb[i]} = d/dt( [Ad_T] ${i ? 'V' + sbm[i] : 'V₀'} )  +  d/dt( A${sb[i]} θ̇${sb[i]} )
+             = [Ad_T] ${Vdprev}  +  (d/dt [Ad_T]) ${i ? 'V' + sbm[i] : 'V₀'}  +  A${sb[i]} θ̈${sb[i]}     ← product rule; A is constant in {${i + 1}}`)}
+${ul([`<b>(a) The middle piece.</b> From line 1, Ṫ = −[A${sb[i]}]θ̇${sb[i]}·T: the frame is turning at −A${sb[i]}θ̇${sb[i]}. A turning frame changes its Ad at the rate d/dt[Ad_T] = [ad_X][Ad_T] with X = −A${sb[i]}θ̇${sb[i]}. [ad_X] is the 6-D cross product, built from X: [ad_V] = [ [ω] 0 ; [v] [ω] ] (the 8.2 card on page 137).`,
+      `<b>(b) Clean it up.</b> From line 2, [Ad_T]V${sbm[i]} = V${sb[i]} − A${sb[i]}θ̇${sb[i]}. So the middle piece is −θ̇${sb[i]}[ad_{A${sb[i]}}](V${sb[i]} − A${sb[i]}θ̇${sb[i]}). The second part dies: [ad_A]A = 0, like a × a = 0. And [ad_A]V = −[ad_V]A, like a × b = −b × a. What is left is <b>[ad_{V${sb[i]}}]A${sb[i]}θ̇${sb[i]}</b>.`,
+      `Check with these numbers: −θ̇${sb[i]}[ad_A${sb[i]}]V${sb[i]} = ${v6(alt, 3)} and [ad_V${sb[i]}]A${sb[i]}θ̇${sb[i]} = ${v6(fw.adTerm[i], 3)}. Same.`])}
+<p><b>What each term means physically.</b></p>
+${ul([`<b>[Ad]${Vdprev}</b>: whatever the parent is doing, link ${i + 1} is dragged along with it. ${i === 0 ? 'For link 1 the parent is the base, whose only “acceleration” is the fake +g of step 5. Turned into {1} axes it is (' + f(fw.VdAd[0][3], 2) + ', ' + f(fw.VdAd[0][4], 2) + '), still 9.81 long.' : ''}`,
+      `<b>[ad_V]Aθ̇</b>: the joint axis is riding on a link that already moves, so the direction in which joint ${i + 1} pushes keeps changing. It is the Coriolis/centripetal source of page 135 (velocity products). In the plane it is θ̇${sb[i]}·(v_y − ω r, −v_x) in the linear part = ${f(thd[i], 2)} × (${f(V[4], 3)} − ${f(w, 2)}×${f(r, 2)}, ${f(-V[3], 3)}) = (${f(fw.adTerm[i][3], 3)}, ${f(fw.adTerm[i][4], 3)}).${i === 0 ? ' For link 1 it is exactly zero: V₁ = A₁θ̇₁ is parallel to A₁, and [ad_A]A = 0. The base does not move, so joint 1’s axis does not get dragged.' : ''}`,
+      `<b>Aθ̈</b>: speed up joint ${i + 1} and the COM gets a sideways push r θ̈ = ${f(r, 2)} × ${f(thdd[i], 2)} and the link spins up at θ̈.`])}
+${WARN(`<b>One trap.</b> The linear part of V̇${sb[i]} is the rate of change of v measured in axes that turn with the link. It is <b>not</b> the COM acceleration you would measure. That one is v̇ + ω × v = (${f(tr.Vd[i][3], 3)} − ${f(w, 2)}×${f(V[4], 3)}, ${f(tr.Vd[i][4], 3)} + ${f(w, 2)}×${f(V[3], 3)}) = (${f(ac[0], 3)}, ${f(ac[1], 3)}): the dashed violet arrow. The extra ω × v term is the centripetal pull, −r ω² along the link. The backward pass puts it back in through −[ad_V]ᵀ𝒢V, so nothing is lost.`)}` : `${ul([`Parent’s acceleration moved in with Ad (${f(fw.VdAd[i][3], 2)}, ${f(fw.VdAd[i][4], 2)}), plus the velocity-product term (${f(fw.adTerm[i][3], 3)}, ${f(fw.adTerm[i][4], 3)}) = θ̇${sb[i]}(v_y − ωr, −v_x), plus this joint’s A${sb[i]}θ̈${sb[i]}.`,
+      `Real COM acceleration = v̇ + ω × v = (${f(ac[0], 3)}, ${f(ac[1], 3)}) in {${i + 1}} axes, still including the fake +g (dashed violet).`])}`}`;
+    };
+
+    /* ---------- backward lines ---------- */
+    const bLine = (i, full) => {
+      const child = i === 2 ? 'F₄ = F_tip' : `F${sb[i + 1]}`, Tn = i === 2 ? 'T₄,₃ = M₄,₃' : `T${sb[i + 1]},${sbm[i + 1]}`;
+      const Tm = i === 2 ? R.Mrel[3] : tr.T[i + 1], pc = MR.pof(Tm), Rc = MR.Rof(Tm), Fc = i === 2 ? tr.Ftip : tr.F[i + 1];
+      const pInI = MR.pof(MR.invT(Tm));                                   // child origin, in {i}
+      return `${E(`F${sb[i]} = [Ad_{${Tn}}]ᵀ ${child}  +  𝒢${sb[i]} V̇${sb[i]}  −  [ad_{V${sb[i]}}]ᵀ 𝒢${sb[i]} V${sb[i]}
+   = ${v6(bw.pass[i], 3)}   ← ${i === 2 ? 'what the tip pushes on the world' : 'what link ' + (i + 2) + ' needs'}, in {${i + 1}}
+   + ${v6(bw.GVd[i], 3)}   ← own 𝒢V̇  (= I α | m v̇)
+   + ${v6(bw.cor[i], 3)}   ← velocity product (= 0 | m ω × v)
+   = ${v6(tr.F[i], 3)}`)}
+${full === 'fbd' ? `<p><b>Derivation: a free-body diagram of link 3.</b> Cut link 3 out of the robot. Exactly two things touch it:</p>
+${ul([`<b>Link 2, through joint 3.</b> Call the wrench link 2 puts INTO link 3 <b>F₃</b> (red arrow at joint 3; written in {3}). This is the unknown we want.`,
+      `<b>The world, at the tip.</b> The tip pushes the world with F_tip = F₄ (a slider on the left). By Newton’s third law the world pushes back on the tip with <b>−F₄</b> (orange arrow). It is written in {4}, so it must be moved into {3} before adding: wrenches change frame with the <b>transposed</b> adjoint of the reverse transform, F_{3} = [Ad_{T₄,₃}]ᵀF_{4} (page 123, from “power V ᵀF is the same in every frame”).`,
+      `<b>Gravity</b>? Already inside V̇₃ through the fake +g of step 5. Adding it again would count it twice.`])}
+<p>The one-body law (step 4) says: <b>sum of all wrenches on the body = 𝒢V̇ − [ad_V]ᵀ𝒢V</b>. So</p>
+${E(`F₃ + [Ad_{T₄,₃}]ᵀ(−F₄) = 𝒢₃V̇₃ − [ad_{V₃}]ᵀ𝒢₃V₃
+⇒  F₃ = [Ad_{T₄,₃}]ᵀF₄ + 𝒢₃V̇₃ − [ad_{V₃}]ᵀ𝒢₃V₃        ← the book’s backward line`)}
+<p><b>Reading [Ad_{T₄,₃}]ᵀF₄ in numbers.</b> T₄,₃ = M₄,₃ is constant (no joint between the COM of link 3 and the tip). {4} is parallel to {3} and its origin is ${f(pInI[0], 2)} m further along x. So the force passes through unchanged and the moment picks up the lever: m_z = ${f(pInI[0], 2)} × f_y = ${f(pInI[0], 2)} × ${f(Fc[4], 3)} = ${f(bw.pass[i][2], 3)}. That is plain “moment = r × f”.</p>` : ''}
+${full === 'child' ? `<p><b>Same free-body diagram, one link closer to the base.</b> Link ${i + 1} is pushed by link ${i} (F${sb[i]}, the unknown) and by its child link ${i + 2} with −F${sb[i + 1]} (Newton’s third law: link ${i + 1} pushes link ${i + 2} with F${sb[i + 1]}, which we already know from the last step). Sum = own rigid-body needs, rearrange, and you get the line above.</p>
+${ul([`<b>Moving the child’s wrench into {${i + 1}}.</b> Now T${sb[i + 1]},${sbm[i + 1]} depends on θ${sb[i + 1]} = ${SL.deg(th[i + 1])}, so the frames are no longer parallel. [Ad_T]ᵀ does two jobs: it <b>turns</b> the force into {${i + 1}}’s axes (f → R f), and it adds the <b>lever-arm moment</b> of that force about {${i + 1}}’s origin. The child’s origin sits at (${f(pInI[0], 3)}, ${f(pInI[1], 3)}) in {${i + 1}}, so m_z(passed) = m_z(child) + (lever × force)_z = ${f(Fc[2], 3)} + ${f(bw.pass[i][2] - Fc[2], 3)} = ${f(bw.pass[i][2], 3)}.`,
+      `<b>Own needs.</b> 𝒢V̇ gives (I_z α | m v̇); −[ad_V]ᵀ𝒢V gives (ω × Iω | m ω × v), whose angular part is 0 in the plane. Together the linear part is m(v̇ + ω × v) = m × (true COM acceleration incl. +g) = ${f(MS[i], 1)} × (${f(acom(tr, i)[0], 3)}, ${f(acom(tr, i)[1], 3)}) = (${f(MS[i] * acom(tr, i)[0], 3)}, ${f(MS[i] * acom(tr, i)[1], 3)}). That is f = m·a of school physics.`])}` : ''}
+${full === 'base' ? `${ul([`Identical bookkeeping: child wrench F₂ turned into {1} and given its lever arm (${v6(bw.pass[0], 2)}), plus link 1’s own f = m a and I α.`,
+      `<b>F₁ is the wrench the base mount pushes into link 1.</b> It carries the weight and the inertia of the whole arm, and the tip load. Its force part, turned into world axes, is ${vs(rot(s.G.ang[0], [tr.F[0][3], tr.F[0][4]]), 2)} N. With the “Gravity only” button its vertical part is the total weight 9.81 × ${f(MS.reduce((a, b) => a + b), 1)} = ${f(9.81 * MS.reduce((a, b) => a + b), 2)} N (plus the tip force, if you set one).`])}` : ''}`;
+    };
+    const tauLine = (i, full) => `${E(`τ${sb[i]} = A${sb[i]}ᵀ F${sb[i]} = ${v6(R.A[i], 2)} · ${v6(tr.F[i], 3)}
+    = 1 × m_z + ${f(R.r[i], 2)} × f_y = ${f(tr.F[i][2], 3)} + ${f(R.r[i], 2)} × ${f(tr.F[i][4], 3)} = <b>${f(tr.tau[i], 3)} N·m</b>`)}
+${full ? `<p><b>Why a dot product with A? Derived from power</b> (the same argument as τ = JᵀF on page 127).</p>
+${ul([`Joint ${i + 1} only allows one relative motion between link ${i} and link ${i + 1}: the twist A${sb[i]}θ̇${sb[i]}. Nothing else can move there.`,
+      `Power going through the joint = twist · wrench = (A${sb[i]}θ̇${sb[i]})ᵀF${sb[i]} = θ̇${sb[i]}·(A${sb[i]}ᵀF${sb[i]}). The motor’s power is τ${sb[i]}θ̇${sb[i]}. They must be equal for every speed θ̇${sb[i]}, so <b>τ${sb[i]} = A${sb[i]}ᵀF${sb[i]}</b>.`,
+      `The other 5 components of F${sb[i]} (the force along the link, the force sideways in 3-D, the bending moments) push in directions in which nothing can move. They do no work, so the bearings and the housing hold them for free. The motor never feels them.`,
+      `<b>In plain words:</b> A${sb[i]} = (0, 0, 1 | 0, r, 0) picks “moment about the COM” + “lever r × sideways force”. That is the moment about the <b>joint</b>, because the joint is r = ${f(R.r[i], 2)} m behind the COM. τ = moment of everything link ${i + 1} and its children need, taken about joint ${i + 1}.`])}` : ''}`;
+
+    const rows = [];
+    // 0 ---------------------------------------------------------- dictionary
+    rows.push(`${P('<b>Short answer to “is M the same M?”</b> Yes. Every letter you learned in kinematics keeps its meaning here. Chapter 8 only adds four new objects: V̇, 𝒢, [ad], and the frames at the centres of mass.')}
+${tbl(['symbol', 'in kinematics (pages 122–127)', 'here in Newton–Euler'], [
+  ['T_ab = (R, p)', '{b} seen from {a}: R turns, p shifts (page 122)', '<b>same</b>. T_{i,i−1} = {i−1} seen from {i}, two neighbour frames'],
+  ['M', 'T_sb(0): the hand {b} in {s} with every joint at 0 (page 124)', '<b>same idea, once per link</b>: M_i = frame {i} (a COM) in {0} at θ = 0. The book stores M_{i,i−1} = M_i⁻¹M_{i−1} (step 2)'],
+  ['S_i', 'joint i’s screw axis written in {s} at home', '<b>same</b>, used once in step 3 to build A_i'],
+  ['B_i = [Ad_{M⁻¹}]S_i', 'joint i’s axis written in the hand frame {b}', '<b>A_i = [Ad_{M_i⁻¹}]S_i</b>: the same recipe with {i} in place of {b}'],
+  ['e^{[S]θ}', 'motion along screw S by θ (page 123)', '<b>same</b>: e^{−[A_i]θ_i} in step 6'],
+  ['V = (ω, v), V_b', 'twist; body twist in {b}; v = velocity of the body point at the origin', '<b>same</b>. V_i = body twist of link i in {i}. Origin at COM ⇒ v_i = COM velocity'],
+  ['[Ad_T]', 'V_a = [Ad_{T_ab}]V_b (page 122)', '<b>same rule</b>, used to move the parent’s twist into {i}'],
+  ['F = (m, f)', 'wrench, moment first; F_a = [Ad_{T_ba}]ᵀF_b (page 123)', '<b>same rule</b>, used to move the child’s wrench into {i}'],
+  ['τ = JᵀF', 'joint torques from a hand wrench, from power (page 127)', '<b>same argument</b>: τ_i = A_iᵀF_i (step 12)'],
+  ['θ, θ̇', 'joint angles and rates', '<b>same</b> (the control pages wrote q, q̇)'],
+])}
+${tbl(['new symbol', 'what it is'], [
+  ['V̇_i', 'time derivative of the twist V_i: (angular acceleration α | rate of change of v)'],
+  ['A_i', 'joint i’s screw axis written in {i}. Constant: the axis and {i} are glued to the same link'],
+  ['𝒢_i', '6×6 spatial inertia of link i: diag(I_b, m, m, m) at the COM (step 4)'],
+  ['[ad_V]', '6×6 “Lie bracket”, the 6-D cross product: [ [ω] 0 ; [v] [ω] ]. Lower-case ad ≠ capital Ad'],
+  ['𝔤', 'gravity vector in {0}: (0, −9.81, 0) m/s²'],
+  ['F_tip', 'wrench the tip applies TO the world'],
+])}
+${WARN(`<b>Two letters are reused for something different.</b> (1) Page 123 had a <b>G(θ)</b>: the 3×3 matrix inside e^{[S]θ} that turns v into the shift, p = G(θ)v. The calligraphic <b>𝒢_i</b> here is a mass matrix and has nothing to do with it. (2) Page 118 had <b>A(q)q̇ = 0</b> for constraints. <b>A_i</b> here is a screw axis. Same letters, unrelated objects.`)}`);
+    // 1 ---------------------------------------------------------- frames
+    rows.push(`${ul([`<b>{0}</b>: fixed to the ground at joint 1. Gravity points along −y₀.`,
+      `<b>{1}, {2}, {3}</b>: frame {i} is glued to link i <b>at its centre of mass</b>, x along the link. (Pink frames on the picture. With the current angles the COMs are at ${s.G.C.map(c => '(' + f(c[0], 2) + ', ' + f(c[1], 2) + ')').join(', ')} in {0}.)`,
+      `<b>{4}</b>: at the tip, parallel to {3}. In general {n+1}: the end-effector frame, the “hand” {b} of the kinematics pages.`])}
+${P('<b>Why the centre of mass?</b> Two reasons. (1) The v in V_i is the velocity of the body point at the frame’s origin, so with the origin at the COM, v_i <i>is</i> the COM velocity. (2) At the COM the inertia 𝒢_i is block-diagonal: turning and moving do not mix, and F = ma and M = Iα come out separately (step 4).')}
+${P('<b>The words i − 1, i, i + 1</b> (labelled around link 2 in the picture):')}
+${ul([`<b>i</b> = the link you are working on right now.`,
+      `<b>i − 1 = parent</b>: one link closer to the base. <b>Joint i connects link i − 1 to link i</b>, so joint 1 sits between the base (“link 0”) and link 1.`,
+      `<b>i + 1 = child</b>: one link closer to the tip. The tip frame {4} plays “child” of link 3.`,
+      `<b>Forward pass (i = 1, 2, 3):</b> needs the parent’s motion, which is already computed, because we walk outward.`,
+      `<b>Backward pass (i = 3, 2, 1):</b> needs the child’s wrench, which is already computed, because we walk inward.`])}`);
+    // 2 ---------------------------------------------------------- M
+    rows.push(`${P('<b>M_i: the kinematics M for frame {i}.</b> On page 124, M = T_sb(0) was where the hand frame sits when every joint is at zero. Do the same for each COM frame (the pink frames on the ghost arm):')}
+${E(R.M.slice(0, 4).map((Mi, i) => `M${sb[i]} = {${i + 1}} in {0} at home: R = I, p = (${f(Mi[0][3], 2)}, 0, 0)`).join('\n'))}
+${ul(['At home the arm lies on the x-axis and every frame is parallel to {0}, so each R = I and p is the distance along x: joint position + half the link length.'])}
+${P('<b>M_{i,i−1}: the home pose of the neighbour.</b> The recursion never looks further than one link away, so the book stores “{i−1} seen from {i}, at home”:')}
+${E(`M_{i,i−1} = M_i⁻¹ M_{i−1}       (subscripts cancel, page 122: T_{i,0}·T_{0,i−1} = T_{i,i−1})
+
+${mat(R.Mrel[0], 2, 'M₁,₀')}
+
+${mat(R.Mrel[1], 2, 'M₂,₁')}
+
+M₃,₂: p = (${f(R.Mrel[2][0][3], 2)}, 0, 0)       M₄,₃: p = (${f(R.Mrel[3][0][3], 2)}, 0, 0)`)}
+${ul([`Read M₂,₁: seen from the COM of link 2, the COM of link 1 is ${f(-R.Mrel[1][0][3], 2)} m back along x = half of link 1 + half of link 2 = ${f(L[0] / 2, 2)} + ${f(L[1] / 2, 2)}.`,
+      'The minus sign: we stand at {i} and look back toward the base.',
+      'These are constants, computed once. The current poses (step 6) are these home poses with one joint’s motion applied.'])}`);
+    // 3 ---------------------------------------------------------- A_i
+    rows.push(`${P('<b>Start from what you know: S_i</b> (page 124). A revolute joint with unit axis ω̂ through point q has S = (ω̂, −ω̂ × q). All three axes are along z, through the joint points at home:')}
+${E(S.map((Si, i) => `S${sb[i]} = (ω̂ = ẑ, q = (${f(XJ[i], 1)}, 0, 0))  →  ${v6(Si, 2)}`).join('\n'))}
+${P('<b>Move it into {i}, like B_i on page 124.</b> There B_i = [Ad_{M⁻¹}]S_i wrote joint i’s axis in the hand frame. Here the frame is {i}, so use M_i:')}
+${E(`A_i = [Ad_{M_i⁻¹}] S_i
+
+${R.A.map((Ai, i) => `A${sb[i]} = [Ad_{M${sb[i]}⁻¹}] S${sb[i]} = ${v6(Ai, 2)}`).join('\n')}`)}
+${P('<b>Read the six numbers as a velocity</b> (the screw axis is the twist at unit speed, page 122). Spin joint i at 1 rad/s and freeze everything else:')}
+${ul(['Angular part (0, 0, 1): link i spins at 1 rad/s about z.',
+      `Linear part (0, r_i, 0): the point at {i}’s origin (the COM) moves at r_i = ${R.r.map(x => f(x, 1)).join(', ')} m/s along +y_i, sideways to the link. It is r_i in front of the joint, so speed = r × ω. Blue arrows on the picture.`,
+      '<b>A_i never changes.</b> The joint axis is glued to link i, and so is {i}. Seen from {i} the axis is always in the same place, whatever θ is. That is why the book uses A_i instead of the S_i(θ) of the space Jacobian, which moves as earlier joints turn.'])}`);
+    // 4 ---------------------------------------------------------- G, wrench, one-body law
+    const G0 = R.G[0], Vx = tr.V[1], Gx = R.G[1];
+    rows.push(`${P('<b>𝒢_i: inertia packed like a twist.</b> A twist is (ω | v), so the inertia gets the same two blocks:')}
+${E(`𝒢_i = [ I_b   0  ]      I_b = 3×3 rotational inertia about the COM (in {i} axes)
+      [ 0    m·I ]      m·I = mass on the diagonal, for the linear part
+
+rod of length L about its middle: I_z = m L²/12
+𝒢₁ = diag(≈0, ${f(G0[1][1], 3)}, ${f(G0[2][2], 3)} | ${f(MS[0], 1)}, ${f(MS[0], 1)}, ${f(MS[0], 1)})     (I_z = 2 × 1²/12)
+
+kinetic energy:  K = ½ ω ᵀ I_b ω + ½ m vᵀv = ½ Vᵀ 𝒢 V`)}
+${P('<b>The wrench F = (m, f)</b> is exactly the wrench of page 123: moment first, then force. Twist · wrench = power.')}
+${P('<b>The one-body law</b> (video 8.2, the cards on page 137): the total wrench that must act on a body to give it twist V and acceleration V̇ is')}
+${E(`F = 𝒢 V̇  −  [ad_V]ᵀ 𝒢 V          [ad_V] = [ [ω]  0  ]
+                                         [ [v] [ω] ]`)}
+${P('<b>Unpack it in the plane</b>, where ω = (0, 0, ω) and v = (v_x, v_y, 0). The two blocks give:')}
+${E(`angular:  m_z = I_z ω̇  +  (ω × I ω)_z  =  I_z α          (ω × Iω = 0 in the plane)
+linear:   f   = m v̇  +  m ω × v       =  m (v̇ + ω × v)  =  m · a_COM`)}
+${ul([`So the 6-D line is just <b>f = m a</b> and <b>moment = I α</b> about the COM, written once for both. Nothing more mysterious.`,
+      `Why ω × v? v is written in axes that turn with the link. Even if v’s numbers stay fixed, the arrow turns, and a turning arrow is changing. Its rate of change is ω × v (the centripetal part). Example, link 2 now: ω = ${f(Vx[2], 2)}, v = (${f(Vx[3], 3)}, ${f(Vx[4], 3)}) → m ω × v = ${f(Gx[3][3], 1)} × (${f(-Vx[2] * Vx[4], 3)}, ${f(Vx[2] * Vx[3], 3)}).`,
+      `Inverse dynamics of one body: (V, V̇) → F. Newton–Euler does this once per link, plus the bookkeeping of which link pushes which.`])}`);
+    // 5 ---------------------------------------------------------- start values
+    rows.push(`${E(`V₀ = (0, 0, 0 | 0, 0, 0)                  the base is bolted to the ground
+V̇₀ = (0, 0, 0 | −𝔤) = (0, 0, 0 | 0, +9.81, 0)
+F₄ = F_tip = ${v6(tr.Ftip, 3)}     (written in {4}; set with the f sliders)`)}
+${P('<b>Why put gravity into V̇₀?</b>')}
+${ul(['Stand in a lift in deep space that accelerates upward at 9.81 m/s². Your feet press on the floor exactly as on Earth, and no experiment inside the lift can tell the difference (Einstein’s equivalence principle).',
+      'So instead of adding a weight m𝔤 to every link’s force, pretend the whole robot sits in such a lift. Tell the base it accelerates up at 9.81. The forward pass hands that acceleration to every link (the [Ad]V̇_{i−1} term), and the backward pass multiplies by the mass (the 𝒢V̇ term). Each link’s m·g appears automatically, in the right direction, about the right point.',
+      'Price: the V̇_i you compute are not the real accelerations. Each one is the real one plus 9.81 upward. That is why the violet arrows point up when the arm is still.',
+      'Press “Gravity only” and the violet arrows at all three COMs are exactly 9.81 long and vertical.'])}
+${ul([`<b>F₄ = F_tip</b>: the wrench the tip pushes <i>onto the world</i>. It plays “the child of link 3”. The world force you set (${vs(s.fw, 0)} N in world axes) is turned into {4}’s axes, so it reads (${f(tr.Ftip[3], 2)}, ${f(tr.Ftip[4], 2)}) there. Its moment part is 0 because the force acts at {4}’s origin.`])}`);
+    // 6-8 -------------------------------------------------------- forward i = 1, in three steps
+    rows.push(line1(0, true));
+    rows.push(`${line2(0, true)}`);
+    rows.push(`${line3(0, true)}`);
+    // 9, 10 ------------------------------------------------------- forward i = 2, 3
+    rows.push(`<p><b>Line 1</b>, pose of {1} seen from {2}:</p>${line1(1, false)}<p><b>Line 2</b>, the twist:</p>${line2(1, false)}<p><b>Line 3</b>, the acceleration:</p>${line3(1, false)}
+${BOX(`<b>What is new at i = 2.</b> The parent now moves, so [Ad]V₁ ≠ 0 and the velocity-product term [ad_{V₂}]A₂θ̇₂ = (${f(fw.adTerm[1][3], 3)}, ${f(fw.adTerm[1][4], 3)}) is no longer zero (unless θ̇₂ = 0). Set θ̇₂ = 0: it vanishes. Set θ̇₁ = 0: then V₁ = 0, V₂ ∥ A₂ and it vanishes again. It needs <b>both</b> joints moving: it is the θ̇₁θ̇₂ cross term, Coriolis (page 135).`)}`);
+    rows.push(`<p><b>Line 1</b>:</p>${line1(2, false)}<p><b>Line 2</b>:</p>${line2(2, false)}<p><b>Line 3</b>:</p>${line3(2, false)}
+<p><b>Forward pass finished.</b> Everything the backward pass needs is now known:</p>
+${tbl(['link i', 'V_i (ω | v), in {i}', 'V̇_i (α | v̇), in {i}'], [0, 1, 2].map(i => [String(i + 1), v6(tr.V[i], 3), v6(tr.Vd[i], 3)]))}`);
+    // 11, 12 ----------------------------------------------------- backward i = 3
+    rows.push(bLine(2, 'fbd'));
+    rows.push(`${tauLine(2, true)}`);
+    // 13, 14 ----------------------------------------------------- backward i = 2, 1
+    rows.push(`${bLine(1, 'child')}${tauLine(1, false)}`);
+    rows.push(`${bLine(0, 'base')}${tauLine(0, false)}`);
+    // 15 ---------------------------------------------------------- result
+    rows.push(`${E(`τ (6-D recursion, this lab)       = ${vs(tr.tau, 4)} N·m
+τ (planar formulas, page 137)     = ${vs(s.chk, 4)} N·m      difference ${f(MR.norm(MR.sub(tr.tau, s.chk)), 10)} ✓`)}
+${P('<b>Where τ = M(θ)θ̈ + c(θ, θ̇) + g(θ) is hiding.</b> The algorithm never builds M, c or g. It adds them up while it goes. Switch pieces off and you can read each one out:')}
+${ul(['<b>g(θ)</b>: θ̇ = θ̈ = 0, F_tip = 0 (“Gravity only”). Only the fake +g is left in V̇, so τ = holding torques.',
+      '<b>c(θ, θ̇)</b>: θ̈ = 0 and no gravity. What is left is the [ad_V]Aθ̇ terms going out and the −[ad_V]ᵀ𝒢V terms coming back: centripetal and Coriolis.',
+      '<b>column j of M(θ)</b>: g = 0, θ̇ = 0, θ̈ = (0, …, 1 at j, …, 0). τ is then M·e_j. Forward dynamics (page 139) does this n times to build M.',
+      '<b>JᵀF_tip</b>: set only a tip force. The torques it adds match τ = JᵀF from page 127, but J was never built: the wrench was walked back link by link with Adᵀ.'])}
+${P('<b>Why it is fast.</b> Each link is visited twice, once out and once back, with a fixed number of 6×6 products. Work grows like n. Writing out M, c, g symbolically and multiplying grows like n³ or worse. That is why controllers call this at 1 kHz.')}
+${tbl(['pass', 'per link i', 'uses'], [
+  ['forward, i = 1…n', 'T_{i,i−1}, V_i, V̇_i', 'parent i−1 (already done)'],
+  ['backward, i = n…1', 'F_i, τ_i = A_iᵀF_i', 'child i+1 (already done)'],
+])}`);
+    return head + rows[St];
+  },
+  stats() { const s = st(); return `<span><b>τ</b>${vs(s.tr.tau, 3)} N·m</span><span><b>check vs planar</b>${f(MR.norm(MR.sub(s.tr.tau, s.chk)), 8)}</span>`; },
+});
+</script>
+</body></html>
