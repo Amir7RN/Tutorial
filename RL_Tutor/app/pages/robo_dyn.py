@@ -1242,6 +1242,10 @@ class ConstrainedDynamicsPage(Page):
             "pull, so if the calculation asks for a pull, the contact is "
             "about to break."))
         self.add(ch8.constrained_video_card())
+        self.add(ch8.constrained_questions_card())
+        self.add(StepLab("constrained_explained.html",
+                         "constraints, every line: from a hand on a board to P",
+                         height=960, prefix="Lab explorer · "))
 
         e = Card("equations of motion with k constraints A(q)q̇ = 0")
         e.add(math_label(r"\begin{bmatrix}M&-A^T\\ A&0\end{bmatrix}"

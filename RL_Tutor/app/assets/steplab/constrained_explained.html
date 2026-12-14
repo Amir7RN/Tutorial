@@ -1,0 +1,350 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Constrained dynamics, every line</title>
+<link rel="stylesheet" href="steplab.css">
+<script src="arm3r.js"></script><script src="steplab.js"></script>
+<style>
+table.d{border-collapse:collapse;font-size:.82rem;margin:4px 0 9px;width:100%}
+table.d td,table.d th{border-bottom:1px solid var(--line);padding:3px 6px;text-align:left;vertical-align:top}
+table.d th{color:var(--muted)}
+.box{border-left:3px solid var(--a);padding:2px 0 2px 9px;margin:4px 0 9px}
+.warn{border-left:3px solid var(--b);padding:2px 0 2px 9px;margin:4px 0 9px}
+.steps{gap:2px}.step{padding:2px 8px}.step b{font-size:.82rem}.step .t{font-size:.82rem}
+</style>
+</head><body>
+<script>
+/* Constrained dynamics (Modern Robotics 8.7) on the planar 3R arm of the MuJoCo exercises.
+   Three contacts: an eraser on a whiteboard (k = 1), a hand holding a fixed handle (k = 2),
+   a hand gripping a bolted box (k = 3). Sign convention of the book:
+       τ = M θ̈ + h + Aᵀλ,   A θ̇ = 0
+   λ = force the hand puts on the environment along each constrained direction;
+   the environment pushes back with −λ.                                                   */
+const f = SL.f, E = SL.eq, ul = SL.ul, mat = SL.mat, D2R = Math.PI / 180;
+const { mul, mv, tr, add, sub, scl, dot, eye } = A3;
+const v3 = (v, d = 3) => '(' + v.map(x => f(x, d)).join(', ') + ')';
+const P_ = s => `<p>${s}</p>`, BOX = s => `<div class="box">${s}</div>`, WARN = s => `<div class="warn">${s}</div>`;
+const tbl = (head, rows) => `<table class="d"><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;
+const JC = ['--d', '--e', '--f'], sb = ['₁', '₂', '₃'];
+const NAMES = ['eraser on a whiteboard', 'hand holding a fixed handle', 'hand gripping a bolted box'];
+const ROWS = [[0], [0, 1], [0, 1, 2]];               // which rows of the hand Jacobian [ẋ, ż, φ̇] are locked
+const RN = ['x', 'z', 'φ'], RU = ['N', 'N', 'N·m'];
+const STAB = 20;                                      // Baumgarte gain a (1/s)
+const BOUNDS = [-1.2, 2.9, -1.5, 2.6];
+const sc = () => SL.v.sc;
+const qv = () => [SL.v.q1, SL.v.q2, SL.v.q3].map(x => x * D2R);
+const wv = () => [SL.v.w1, SL.v.w2, SL.v.w3];
+const pick = (M, rows) => rows.map(r => M[r].slice());
+const nrm = v => Math.hypot(...v);
+let GC = true;                                        // add g(θ) to the slider torques
+
+/* ---------- the arm with a contact ---------- */
+const JdQd = (q, qd, h = 1e-6) => { if (nrm(qd) === 0) return [0, 0, 0];
+  const Jp = A3.jacWorld(add(q, scl(qd, h))), Jm = A3.jacWorld(sub(q, scl(qd, h)));
+  return mv(Jp.map((r, i) => r.map((x, j) => (x - Jm[i][j]) / (2 * h))), qd); };
+const sim = { q: null, qd: [0, 0, 0], t: 0, anchor: null, trail: [], lam: [], lamd: [] };
+/* wrist point must stay reachable by links 1–2 (|w| < 1.75), else the wipe would leave the workspace */
+const reachable = x => { const d = Math.hypot(x[0] - .6 * Math.cos(x[2]), x[1] - .6 * Math.sin(x[2])); return d > .3 && d < 1.75; };
+const wipeSize = (a0, s) => { const top = s === 0 ? .35 : .6, row = s === 0 ? 1 : 2; let r = 0;
+  for (let c = .01; c <= top + 1e-9; c += .01) { const lo = a0.slice(), hi = a0.slice(); lo[row] -= c; hi[row] += c; if (!reachable(lo) || !reachable(hi)) break; r = c; } return r; };
+const reset = () => { sim.q = qv(); sim.qd = [0, 0, 0]; sim.t = 0; sim.anchor = A3.fk(sim.q); sim.trail = []; sim.lam = []; sim.lamd = [];
+  sim.wipe = sc() < 2 ? wipeSize(sim.anchor, sc()) : 0; };
+function model(q, qd, tau) {
+  const rows = ROWS[sc()], k = rows.length, J = A3.jacWorld(q), A = pick(J, rows), At = tr(A);
+  const M = A3.massRNEA(q), h = A3.rnea(q, qd, [0, 0, 0]), g = A3.gRNEA(q), Mi = A3.inv(M);
+  const Jdq = JdQd(q, qd), Adq = rows.map(r => Jdq[r]);
+  const x = A3.fk(q), a0 = sim.anchor || x;
+  const err = rows.map(r => r === 2 ? A3.wrap(x[2] - a0[2]) : x[r] - a0[r]), errd = mv(A, qd);
+  const AMi = mul(A, Mi), Lc = mul(AMi, At), Lci = A3.inv(Lc), Q = mul(mul(At, Lci), AMi);
+  const P = eye(3).map((r, i) => r.map((v, j) => v - Q[i][j]));
+  const stab = err.map((e, i) => 2 * STAB * errd[i] + STAB * STAB * e);
+  const o = { rows, k, J, A, At, M, h, g, Mi, Jdq, Adq, x, err, errd, AMi, Lc, Lci, P, Q, stab };
+  if (tau) {
+    o.tau = tau;
+    o.lam = mv(Lci, add(add(mv(AMi, sub(tau, h)), Adq), stab));          // λ = (AM⁻¹Aᵀ)⁻¹[AM⁻¹(τ − h) + Ȧθ̇ + drift]
+    o.qdd = mv(Mi, sub(sub(tau, h), mv(At, o.lam)));                       // θ̈ = M⁻¹(τ − h − Aᵀλ)
+  }
+  return o;
+}
+/* orthonormal bases of the row space (R) and null space (N) of A */
+const spaces = A => { const R = [], N = [];
+  A.forEach(r => { let v = r.slice(); R.forEach(u => v = sub(v, scl(u, dot(u, v)))); const n = nrm(v); if (n > 1e-9) R.push(scl(v, 1 / n)); });
+  eye(3).forEach(e => { let v = e.slice(); [...R, ...N].forEach(u => v = sub(v, scl(u, dot(u, v)))); const n = nrm(v); if (n > 1e-6 && N.length < 3 - R.length) N.push(scl(v, 1 / n)); });
+  return { R, N }; };
+/* pull q back onto the constraint set (Newton on the locked rows) */
+const project = (q, rows, a0) => { for (let it = 0; it < 25; it++) { const x = A3.fk(q);
+    const e = rows.map(r => r === 2 ? A3.wrap(x[2] - a0[2]) : x[r] - a0[r]); if (nrm(e) < 1e-10) break;
+    const A = pick(A3.jacWorld(q), rows); q = sub(q, mv(tr(A), A3.solve(mul(A, tr(A)), e))); } return q; };
+const lamSet = k => [SL.v.lx, SL.v.lz, SL.v.lm].slice(0, k);
+const tauUser = q => { const t = [SL.v.t1, SL.v.t2, SL.v.t3]; return GC ? add(t, A3.gRNEA(q)) : t; };
+const proj = (A, w) => sub(w, mv(tr(A), A3.solve(mul(A, tr(A)), mv(A, w))));   // Euclidean projection onto A w = 0
+
+/* ---------- the wiping controller of the last step ---------- */
+const desired = (t, a0) => { const d = { x: a0.slice(), xd: [0, 0, 0], xdd: [0, 0, 0] }, w = 2;
+  const r = sim.wipe;
+  if (sc() === 0) { d.x[1] += r * Math.sin(w * t); d.xd[1] = r * w * Math.cos(w * t); d.xdd[1] = -r * w * w * Math.sin(w * t); }
+  if (sc() === 1) { d.x[2] += r * Math.sin(w * t); d.xd[2] = r * w * Math.cos(w * t); d.xdd[2] = -r * w * w * Math.sin(w * t); }
+  return d; };
+const ctrlTau = (q, qd, t) => {
+  const md = model(q, qd), d = desired(t, sim.anchor), xd = mv(md.J, qd), e = sub(d.x, md.x); e[2] = A3.wrap(e[2]);
+  const acc = add(add(d.xdd, scl(sub(d.xd, xd), 20)), scl(e, 100));
+  const qdd = A3.solve(md.J, sub(acc, md.Jdq));                      // a motion the contact allows
+  return add(add(mv(md.M, qdd), md.h), mv(md.At, lamSet(md.k)));     // τ = Mθ̈_d + h + Aᵀλ_d
+};
+
+/* ---------- drawing helpers ---------- */
+const env = (Pn, a0, s) => {
+  if (s === 0) { const xw = a0[0] + .07; Pn.line([xw, BOUNDS[2]], [xw, BOUNDS[3]], '--bad', 4);
+    for (let y = BOUNDS[2] + .05; y < BOUNDS[3]; y += .15) Pn.line([xw, y], [xw + .1, y + .1], '--bad', 1.5);
+    Pn.text([xw + .02, BOUNDS[3] - .12], 'board', '--bad', 4, 0, { size: 12 }); return; }
+  const gz = -1.3; Pn.line([a0[0], a0[1] - .1], [a0[0], gz], '--bad', 4); Pn.line([a0[0] - .4, gz], [a0[0] + .4, gz], '--bad', 3);
+  for (let x = a0[0] - .4; x < a0[0] + .4; x += .1) Pn.line([x, gz], [x - .08, gz - .08], '--bad', 1.5);
+  if (s === 1) { Pn.circle(a0, .09, '--bad', 3); Pn.text(a0, 'handle', '--bad', 14, 22, { size: 12 }); }
+  if (s === 2) { const c = Math.cos(a0[2]), sn = Math.sin(a0[2]), r = .14, pts = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([u, v]) => [a0[0] + r * (c * u - sn * v), a0[1] + r * (sn * u + c * v)]);
+    Pn.poly(pts, '--bad', 3, null, '--bad', true); Pn.text(a0, 'bolted box', '--bad', 16, 26, { size: 12 }); }
+};
+const eraser = (Pn, q) => { if (sc() !== 0) return; const x = A3.fk(q); Pn.poly([[x[0] - .02, x[1] - .12], [x[0] + .07, x[1] - .12], [x[0] + .07, x[1] + .12], [x[0] - .02, x[1] + .12]], '--c', 2, null, '--c', true); };
+/* force the hand puts on the environment (λ) and the push back (−λ) */
+const forceArrows = (Pn, q, lam, rows, k0 = .025, lab = true) => { const x = A3.fk(q), p = [x[0], x[1]];
+  let F = [0, 0], m = 0; rows.forEach((r, i) => { if (r === 0) F[0] += lam[i]; if (r === 1) F[1] += lam[i]; if (r === 2) m += lam[i]; });
+  const cl = v => Math.max(-.9, Math.min(.9, v));
+  if (nrm(F) > 1e-6) Pn.arrow(p, [-cl(F[0] * k0), -cl(F[1] * k0)], '--b', 4, lab ? 'contact on hand −λ' : null, null, -60, 28);
+  if (Math.abs(m) > 1e-6) Pn.arc(p, 26, 0, -Math.max(-3, Math.min(3, m * .15)), '--b', 3, true, 'moment');
+};
+const torqueArcs = (Pn, q, tau, cl, s = .06, r0 = 22) => { const Pt = A3.points(q); let a = 0;
+  [0, 1, 2].forEach(i => { a += q[i]; const sw = Math.max(-2.8, Math.min(2.8, tau[i] * s)); if (Math.abs(sw) > .02) Pn.arc(Pt[i], r0, a + .4, a + .4 + sw, cl, 3, true); }); };
+const bars = (Pn, groups, ymax, title) => { Pn.frame(title); const n = groups[0].vals.length;
+  Pn.line([0, 0], [3, 0], '--grey', 1);
+  [0, 1, 2].forEach(j => { Pn.text([j + .5, -ymax], 'joint ' + (j + 1), '--muted', -22, -4, { size: 11 });
+    groups.forEach((g, gi) => { const x = j + .2 + gi * .6 / Math.max(1, groups.length - 1); const v = Math.max(-ymax, Math.min(ymax, g.vals[j])); Pn.line([x, 0], [x, v], g.cl, 9); }); });
+  let lx = Pn.x + 8; groups.forEach(g => { Pn.label(lx, Pn.y + 32, g.label, g.cl, { size: 12 }); Pn.c.font = '12px sans-serif'; lx += Pn.c.measureText(g.label).width + 22; });
+};
+
+const PLAY_STEPS = [5, 6, 7, 10];
+SL.app({
+  title: 'Constraints, every line: from a hand on a board to P',
+  sub: 'The 3R arm from the MuJoCo exercises, touching something. Pick the contact, pose the arm, then walk the steps: what a constraint is, why it is workless, why τ_con = Aᵀλ, why we differentiate again, and what P does. Play runs the constrained simulation.',
+  view: '2d',
+  legend: [['--bad', 'environment'], ['--a', 'allowed motion'], ['--bad', 'forbidden motion (ghost)'], ['--b', 'contact force'], ['--c', 'torque / eraser']],
+  controls: [
+    { id: 'sc', label: 'contact', min: 0, max: 2, value: 0, fmt: x => ['eraser on board (k = 1)', 'holding a handle (k = 2)', 'gripping a box (k = 3)'][x] },
+    { id: 'q1', label: 'start θ₁', min: -90, max: 150, value: 10, fmt: x => x + '°' },
+    { id: 'q2', label: 'start θ₂', min: -150, max: 150, value: 80, fmt: x => x + '°' },
+    { id: 'q3', label: 'start θ₃', min: -150, max: 150, value: -80, fmt: x => x + '°' },
+    { id: 'w1', label: 'test θ̇₁', min: -2, max: 2, step: .1, value: 1, fmt: x => (+x).toFixed(1) + ' rad/s' },
+    { id: 'w2', label: 'test θ̇₂', min: -2, max: 2, step: .1, value: 0, fmt: x => (+x).toFixed(1) + ' rad/s' },
+    { id: 'w3', label: 'test θ̇₃', min: -2, max: 2, step: .1, value: 0, fmt: x => (+x).toFixed(1) + ' rad/s' },
+    { id: 'lx', label: 'λ_x (hand pushes along +x)', min: -30, max: 30, value: 10, fmt: x => x + ' N' },
+    { id: 'lz', label: 'λ_z (k ≥ 2)', min: -30, max: 30, value: 0, fmt: x => x + ' N' },
+    { id: 'lm', label: 'λ_φ moment (k = 3)', min: -10, max: 10, value: 0, fmt: x => x + ' N·m' },
+    { id: 't1', label: 'extra motor τ₁', min: -30, max: 30, value: 0, fmt: x => x + ' N·m' },
+    { id: 't2', label: 'extra motor τ₂', min: -30, max: 30, value: 0, fmt: x => x + ' N·m' },
+    { id: 't3', label: 'extra motor τ₃', min: -15, max: 15, value: 0, fmt: x => x + ' N·m' },
+  ],
+  onControl(id) { if (['sc', 'q1', 'q2', 'q3'].includes(id)) { SL.stopPlay && SL.stopPlay(); reset(); } },
+  buttons: [
+    { label: 'Make test θ̇ allowed', onclick: () => { const A = pick(A3.jacWorld(sim.q), ROWS[sc()]), w = proj(A, wv());
+      ['w1', 'w2', 'w3'].forEach((k, i) => SL.setControl(k, Math.round(w[i] * 100) / 100)); SL.redraw(); } },
+    { label: 'Add g(θ) to the motors', toggle: true, pressed: true, onclick: e => { GC = !GC; e.setAttribute('aria-pressed', GC); SL.redraw(); } },
+  ],
+  setup() { reset(); },
+  onStep(i) { SL.stopPlay && SL.stopPlay(); reset(); },
+  play: { tick(dt) {
+    if (!PLAY_STEPS.includes(SL.st)) { SL.stopPlay(); return; }
+    const h = .002; let n = Math.max(1, Math.round(dt / h));
+    while (n--) {
+      const tau = SL.st === 10 ? ctrlTau(sim.q, sim.qd, sim.t) : tauUser(sim.q), md = model(sim.q, sim.qd, tau);
+      sim.lam.push([sim.t, md.lam.slice()]); if (SL.st === 10) sim.lamd.push([sim.t, lamSet(md.k)]);
+      sim.qd = add(sim.qd, scl(md.qdd, h)); sim.q = add(sim.q, scl(sim.qd, h)); sim.t += h;
+      sim.q = project(sim.q, md.rows, sim.anchor); sim.qd = proj(pick(A3.jacWorld(sim.q), md.rows), sim.qd);   // stay exactly on the contact
+    }
+    const x = A3.fk(sim.q); sim.trail.push([x[0], x[1]]); if (sim.trail.length > 800) sim.trail.shift();
+    if (sim.lam.length > 8000) sim.lam.splice(0, sim.lam.length - 8000);
+    if (sim.lamd.length > 8000) sim.lamd.splice(0, sim.lamd.length - 8000);
+    if (sim.t > 30) SL.stopPlay(); } },
+  reset() { reset(); },
+  steps: [
+    ['What is a constraint?', 'A rule on where the robot can be, enforced by something outside the motors: a board, the floor, a handle, a box. Every rule comes with a force.'],
+    ['Count the freedom that is left: n − k', '3 joints. Eraser on the board: 1 rule, 2 freedoms left. Handle: 2 rules, 1 left. Bolted box: 3 rules, 0 left.'],
+    ['Position rule → velocity rule: A(θ) θ̇ = 0', 'Differentiate b(θ) = 0. For a hand contact A is just the locked rows of the hand Jacobian. Try test velocities.'],
+    ['Workless: the contact force does no work', 'Board pushes ⊥, hand slides ∥: force · velocity = 0. In joints: τ_con · θ̇ = 0 for every allowed θ̇.'],
+    ['Why τ_con = Aᵀλ, and what λ is', 'Perpendicular to every allowed θ̇ means: a mix of the rows of A. λ holds the k mixing numbers = the contact force components.'],
+    ['The new equation, and what is unknown', 'τ = Mθ̈ + h + Aᵀλ. Forward: θ̈ and λ unknown (n + k), but only n equations. Play: the arm on gravity alone.'],
+    ['Differentiate again: A θ̈ + Ȧ θ̇ = 0', 'The k missing equations: the hand’s acceleration along the locked directions is zero. Now n + k equations, solve together.'],
+    ['Solve for λ by hand', 'θ̈ = M⁻¹(τ − h − Aᵀλ), put it into Aθ̈ + Ȧθ̇ = 0 → λ = (AM⁻¹Aᵀ)⁻¹[AM⁻¹(τ − h) + Ȧθ̇].'],
+    ['P: a filter that deletes λ', 'Find P with P Aᵀ = 0, multiply the equation by it: P τ = P(M θ̈ + h). λ gone; n − k independent equations left.'],
+    ['What P does to a torque (the narrator’s sentence)', 'τ = Pτ + (I − P)τ. Pτ moves the robot. (I − P)τ only pushes on the contact: same θ̈, different λ.'],
+    ['Why bother: choose the motion AND the push', 'Inverse dynamics: τ = Mθ̈_d + h + Aᵀλ_d. Play: the eraser wipes up and down while pressing with the λ you set.'],
+  ],
+  draw(Pl) {
+    const St = SL.st, t = SL.ease(SL.anim), s = sc(), q = sim.q, a0 = sim.anchor, rows = ROWS[s];
+    const tau = St === 10 ? ctrlTau(q, sim.qd, sim.t) : tauUser(q), md = model(q, sim.qd, tau), sp = spaces(md.A);
+    const A = Pl.panel(0, 0, 1, .56, BOUNDS); A.grid(.5); A.axes();
+    A.text([BOUNDS[0] + .05, BOUNDS[3] - .12], NAMES[s] + ':  n = 3, k = ' + md.k + ', free = ' + (3 - md.k), '--muted', 0, 0, { size: 12 });
+    env(A, a0, s);
+    const x = A3.fk(q), hand = [x[0], x[1]];
+    if (St <= 1) {                              // allowed vs forbidden ghosts
+      sp.N.forEach((nv, i) => { const qa = project(add(q, scl(nv, .6 * t)), rows, a0); A.arm(A3.points(qa), { ghost: true }); const xa = A3.fk(qa); A.dot([xa[0], xa[1]], 5, '--a'); });
+      sp.N.forEach(nv => { const pts = []; for (let k = -12; k <= 12; k++) { const xa = A3.fk(project(add(q, scl(nv, k * .06)), rows, a0)); pts.push([xa[0], xa[1]]); } A.poly(pts, '--a', 3); });
+      if (sp.R.length) { const qf = add(q, scl(sp.R[0], .45 * t)); const Pf = A3.points(qf); A.poly(Pf, '--bad', 2, [4, 4]); A.dot(Pf[3], 6, '--bad'); A.text(Pf[3], 'forbidden', '--bad', 8, 4, { size: 12 }); }
+    }
+    A.poly(sim.trail, '--a', 1.5); A.arm(A3.points(q), { jc: JC }); eraser(A, q);
+    if (St === 2 || St === 3) {
+      const w = wv(), vh = mv(md.J, w), bad = nrm(mv(md.A, w)) > 1e-3;
+      A.arrow(hand, [vh[0] * .35, vh[1] * .35], bad ? '--bad' : '--a', 3, bad ? 'hand velocity (leaves the contact)' : 'hand velocity (allowed)', null, 8, -8);
+      if (St === 3) { const wa = proj(md.A, w), va = mv(md.J, wa); A.arrow(hand, [va[0] * .35, va[1] * .35], '--a', 3, 'allowed part', [5, 3], 8, 14); forceArrows(A, q, lamSet(md.k), rows); }
+    }
+    if (St === 4) { const lam = lamSet(md.k); forceArrows(A, q, lam, rows); torqueArcs(A, q, mv(md.At, lam), '--c', .08); }
+    if (St >= 5 && St <= 7 || St === 10) forceArrows(A, q, md.lam, rows);
+    if (St === 9) { torqueArcs(A, q, mv(md.P, tau), '--a', .05, 20); torqueArcs(A, q, mv(md.Q, tau), '--b', .05, 30); }
+    if (St === 10) { const d = desired(sim.t, a0); A.dot([d.x[0], d.x[1]], 6, '--c'); }
+
+    // right side
+    const R = Pl.panel(.51, .58, .49, .42, [0, 1, 0, 1], false); R.frame('live numbers');
+    const k = md.k, lines = [[`A = locked rows (${rows.map(r => RN[r]).join(', ')}) of J:`, '--muted'],
+      ...md.A.map((r, i) => [`  ${RN[rows[i]]}: ${v3(r, 3)}`, '--a']),
+      [`drift = ${f(nrm(md.err) * 1000, 4)} mm`, '--muted'], [`A θ̇ = ${v3(md.errd, 4)}`, '--muted'],
+      (St === 3 || St === 4) ? [`λ (sliders) = ${v3(lamSet(k), 1)}`, '--b'] : [`λ (solved) = ${v3(md.lam, 2)}`, '--b'], [`θ̈ = ${v3(md.qdd, 3)}`, '--ink'],
+      [`τ = ${v3(tau, 2)}${GC && St !== 10 ? ' (with g)' : ''}`, '--c'],
+      [`t = ${f(sim.t, 2)} s${PLAY_STEPS.includes(St) ? '  (Play runs here)' : ''}`, '--muted']];
+    lines.forEach(([str, cl], i) => R.label(R.x + 10, R.y + 40 + i * Math.min(30, (R.h - 50) / lines.length), str, cl, { mono: true, size: 12 }));
+    if (St === 8 || St === 9) {
+      const Pt = mv(md.P, tau), It = mv(md.Q, tau), ym = Math.max(5, ...tau.map(Math.abs), ...Pt.map(Math.abs), ...It.map(Math.abs)) * 1.15;
+      bars(Pl.panel(0, .58, .5, .42, [0, 3, -ym, ym], false), [{ vals: tau, cl: '--c', label: 'τ' }, { vals: Pt, cl: '--a', label: 'Pτ (moves)' }, { vals: It, cl: '--b', label: '(I−P)τ (pushes)' }], ym, 'split of τ, N·m');
+    } else if (St === 2 || St === 3 || St === 4) {
+      const w = wv(), wa = proj(md.A, w), lam = lamSet(k), tc = mv(md.At, lam), ym = Math.max(2, ...w.map(Math.abs), ...tc.map(Math.abs)) * 1.15;
+      const grp = St === 4 ? [{ vals: tc, cl: '--c', label: 'τ_con = Aᵀλ' }, { vals: wa, cl: '--a', label: 'allowed θ̇' }] : [{ vals: w, cl: '--bad', label: 'test θ̇' }, { vals: wa, cl: '--a', label: 'allowed part' }];
+      bars(Pl.panel(0, .58, .5, .42, [0, 3, -ym, ym], false), grp, ym, St === 4 ? 'constraint torque vs allowed speed' : 'joint velocities');
+    } else {
+      const pts = sim.lam.filter((_, i) => i % 10 === 0), tmax = Math.max(4, sim.t), ser = [];
+      const allv = pts.flatMap(p => p[1].map(Math.abs)), ym = Math.max(10, ...allv) * 1.15;
+      for (let i = 0; i < k; i++) ser.push({ pts: pts.map(p => [p[0], p[1][i]]), cl: ['--b', '--e', '--f'][i], label: 'λ_' + RN[rows[i]] });
+      if (St === 10) for (let i = 0; i < k; i++) ser.push({ pts: sim.lamd.filter((_, j) => j % 10 === 0).map(p => [p[0], p[1][i]]), cl: '--grey', dash: [4, 4] });
+      Pl.panel(0, .58, .5, .42, [Math.max(0, tmax - 6), tmax, -ym, ym], false).series(ser, { title: PLAY_STEPS.includes(St) ? 'λ(t), press Play' : 'λ(t)', yl: RU[0] });
+    }
+  },
+  math(St) {
+    const s = sc(), q = sim.q, tau = St === 10 ? ctrlTau(q, sim.qd, sim.t) : tauUser(q), md = model(q, sim.qd, tau), k = md.k, rows = md.rows, sp = spaces(md.A);
+    const head = `<p class="cg">${NAMES[s]}. n = 3 joints, k = ${k} constraint${k > 1 ? 's' : ''}. θ = (${q.map(SL.deg).join(', ')}). Book sign: τ = Mθ̈ + h + Aᵀλ, λ = what the hand pushes on the environment.</p>`;
+    const out = [];
+    out.push(`${P_('<b>A constraint is a rule the robot’s configuration must obey that the motors did not choose.</b> Something outside enforces it, and it can only do that by pushing: the board pushes the eraser, the floor pushes the foot, the box pushes the fingers. Rule + force always come together.')}
+${tbl(['situation', 'the rule (in words)', 'the force that enforces it'], [
+  ['eraser on a board', 'the eraser cannot go into or come off the board', 'board pushes back, ⊥ to it'],
+  ['foot flat on the ground', 'the foot cannot sink, lift, slide or twist (no slip)', 'ground reaction force + friction'],
+  ['hand grabbing a box', 'hand and box move as one (box bolted: hand cannot move)', 'grip force/moment from the box'],
+  ['two hands on one steering wheel / a four-bar', 'the chain closes on itself: a loop', 'internal force in the loop'],
+  ['rolling wheel', 'no skidding sideways (a velocity rule only)', 'tyre side force'],
+])}
+${P_('<b>Why a humanoid is a constrained robot.</b> It is not bolted to the floor: its pelvis has 6 extra, motorless freedoms (floating base). The only things that hold it up and let it push itself forward are the feet pressed on the ground. While a foot is planted, its pose is frozen (6 rules per foot in 3D), so every step changes the set of constraints: one foot (6), two feet (12), hands on a rail (more). Whole humanoid control is “which contacts, with which forces”.')}
+${P_(`<b>The picture.</b> Blue ghosts: motions the ${NAMES[s]} still allows (the arm can move along the blue curve). Red ghost: a motion that breaks the rule — the hand would go through or leave the ${s === 0 ? 'board' : s === 1 ? 'handle' : 'box'}. Change “contact” and the start pose.`)}`);
+    out.push(`${P_('Each independent rule removes one freedom. n joints, k rules → n − k freedoms left.')}
+${tbl(['contact', 'locked hand coordinates', 'k', 'n − k', 'what can still move'], [
+  ['eraser on board', 'x (the board’s normal)', '1', '2', 'slide up/down (z) and turn the wrist (φ)'],
+  ['holding a handle', 'x, z (point fixed)', '2', '1', 'swing the arm around the handle (φ only)'],
+  ['gripping a bolted box', 'x, z, φ', '3', '0', 'nothing: every torque only presses on the box'],
+])}
+${P_(`Now: ${3 - k} free direction${3 - k === 1 ? '' : 's'} in joint space${sp.N.length ? ': ' + sp.N.map(n => v3(n, 3)).join(', ') : ''}.`)}
+${BOX('A real eraser in 3D lies flat on the board: no going into the board, no tilting two ways → 3 rules; a 7-joint arm keeps 4 freedoms (slide x, slide y, spin, and the elbow’s self-motion).')}`);
+    const w = wv(), Aw = mv(md.A, w), wa = proj(md.A, w), vh = mv(md.J, w);
+    out.push(`${P_('The rule on positions is b(θ) = 0, e.g. for the board: x_hand(θ) − x_board = 0. It holds at every instant, so its time derivative is zero too (chain rule):')}
+${E(`b(θ) = 0  →  d/dt b(θ(t)) = (∂b/∂θ) θ̇ = A(θ) θ̇ = 0
+For a hand contact: ∂b/∂θ = the locked rows of the hand Jacobian J.`)}
+${P_('That is the <b>Pfaffian form</b> A(θ)θ̇ = 0: k linear equations in θ̇. Why go to velocities? Dynamics talks in θ̇ and θ̈, not θ; and some rules exist only as velocity rules (a rolling wheel cannot skid, but can reach any spot): the same form covers both.')}
+${E(mat(md.A, 3, 'A') + `
+test θ̇   = ${v3(w, 2)}
+A θ̇      = ${v3(Aw, 4)}   ${nrm(Aw) < 1e-3 ? '← 0: allowed' : '← not 0: the hand would leave the contact'}
+hand vel = J θ̇ = (ẋ, ż, φ̇) = ${v3(vh, 3)}`)}
+${P_('Move the test θ̇ sliders. Press <b>Make test θ̇ allowed</b>: it removes the part along the rows of A, θ̇ − Aᵀ(AAᵀ)⁻¹Aθ̇ = ' + v3(wa, 3) + '. That vector lies in the null space of A.')}`);
+    const lam = lamSet(k), tc = mv(md.At, lam), va = mv(md.J, wa);
+    let Fh = [0, 0, 0]; rows.forEach((r, i) => Fh[r] = lam[i]);
+    out.push(`${P_('<b>Power = force · velocity.</b> A force that is always perpendicular to the motion it allows does no work: it can steer, it cannot add or remove energy.')}
+${ul(['The board (no friction) pushes only along its normal x. The eraser can only move along the board (z, φ). x ⊥ z → power 0.', 'The handle pushes in x and z at a point that does not move → power 0. The box: nothing moves → power 0.'])}
+${P_('Same thing in joint coordinates. The hand force (as a wrench, components only on the locked rows) maps to joints by τ = JᵀF (statics, page 126), so')}
+${E(`power = Fᵀ (J θ̇) = (JᵀF)ᵀ θ̇ = τ_conᵀ θ̇
+F (hand on env.) = (F_x, F_z, m) = ${v3(Fh, 2)}
+allowed θ̇ = ${v3(wa, 3)} → hand velocity ${v3(va, 3)}
+power with allowed θ̇ = F·v = ${f(dot(Fh, va), 6)} W   ← always 0
+power with test θ̇    = F·v = ${f(dot(Fh, vh), 4)} W   ← not 0 if θ̇ breaks the rule`)}
+${WARN('<b>Why assume it?</b> It is what lets the unknown contact force be described by only k numbers (next step). With friction the board also pushes along z against the motion: power −μλ|ż| ≠ 0 (the board warms up). That friction is not part of the workless constraint; you add it as a separate force.')}`);
+    out.push(`${P_('<b>The math reason.</b> Workless says τ_con · θ̇ = 0 for <b>every</b> θ̇ with Aθ̇ = 0. The allowed θ̇ form the null space of A (here a ' + (3 - k === 2 ? 'plane' : 3 - k === 1 ? 'line' : 'single point, 0') + ' in 3-D joint space). A vector perpendicular to all of them must point along the rows of A, the “normal” directions:')}
+${E(`τ_con = λ₁ a₁ + … + λ_k a_k = Aᵀ λ        (a_i = row i of A)
+λ = ${v3(lam, 2)}   (sliders λ_x, λ_z, λ_φ)
+Aᵀλ = ${v3(tc, 3)} N·m
+check against the free directions: ${sp.N.length ? sp.N.map(n => f(dot(tc, n), 6)).join(', ') : '(none: k = n)'}   ← 0`)}
+${P_('<b>The physics reason.</b> τ = JᵀF. The contact force has components only along the locked directions, so only those columns of Jᵀ (= those rows of J = A) survive: τ_con = Aᵀλ. So:')}
+${ul([`<b>λ is a vector with k entries</b>, one per rule, not one scalar (here k = ${k}). Each entry is a contact force component: ${rows.map(r => 'λ_' + RN[r] + ' in ' + RU[r]).join(', ')}.`, '<b>A plays the role of a Jacobian</b> (it is one: the constraint Jacobian ∂b/∂θ), and λ plays the role of F.', '<b>“Lagrange multiplier”:</b> in optimisation, at the best point under a rule b = 0 the gradient must be a mix Aᵀλ of the rule gradients; the mixing weights are the multipliers. Mechanics uses the same idea: λ is whatever force is needed to keep b = 0. It is an <b>extra unknown</b>; nobody tells you how hard the board pushes.'])}
+${P_('Move λ: the force arrow on the hand and the joint torque arcs Aᵀλ change, but they never have a part along the blue free directions.')}`);
+    out.push(`${E(`τ = M(θ) θ̈ + h(θ, θ̇) + Aᵀ(θ) λ          (n equations)
+  Aᵀλ: the motor torque spent pushing on the contact`)}
+${tbl(['problem', 'known', 'unknown', 'count'], [
+  ['forward dynamics (simulate)', 'τ, θ, θ̇', 'θ̈ (n) and λ (k)', `${3} equations, ${3 + k} unknowns → ${k} missing`],
+  ['inverse dynamics (control)', 'θ, θ̇, θ̈ (an allowed motion)', 'τ (n) and λ (k)', 'any λ works: infinitely many τ'],
+])}
+${P_('That table is the whole story of the rest: forward needs k more equations (step 6); inverse has a free choice that P makes visible (steps 8–10).')}
+${P_('<b>Play:</b> the arm with τ = g(θ) + sliders (toggle the g(θ) button off and it sags along the contact). The hand never leaves the ' + (s === 0 ? 'board' : s === 1 ? 'handle' : 'box') + ' and λ(t) is plotted on the right.')}
+${WARN('This lab’s contact is bilateral (glued): λ may go negative. A real board only pushes (λ_x ≥ 0); the lab at the top of the page shows the contact breaking.')}`);
+    const K = [...md.M.map((r, i) => r.concat(md.At[i])), ...md.A.map(r => r.concat(new Array(k).fill(0)))];
+    const rhs = [...sub(tau, md.h), ...md.Adq.map((x, i) => -x - md.stab[i])];
+    out.push(`${P_('<b>Why differentiate A θ̇ = 0 again?</b> Forward dynamics needs k more equations, and they must contain θ̈ (the unknown). Aθ̇ = 0 has no θ̈. But A θ̇ stays 0 for all time, so its time derivative is 0 too:')}
+${E(`d/dt (A θ̇) = A θ̈ + Ȧ θ̇ = 0
+meaning: hand acceleration along the locked directions = 0
+(it is the locked rows of ẍ = J θ̈ + J̇ θ̇, the same formula as cell 6)`)}
+${P_('Stack it under the dynamics: n + k equations, n + k unknowns:')}
+${E(`[ M   Aᵀ ] [ θ̈ ]   [ τ − h       ]
+[ A   0  ] [ λ ] = [ −Ȧθ̇ (− drift fix) ]
+
+` + mat(K, 2, 'K') + `
+rhs = ${v3(rhs, 3)}
+→ θ̈ = ${v3(md.qdd, 4)},  λ = ${v3(md.lam, 3)}`)}
+${P_(`The drift fix −2aḃ − a²b (a = ${STAB}) pulls the hand back if numerical error lets it creep off; without it the error grows slowly. After each 2 ms tick the lab also snaps θ back onto the contact and removes any θ̇ that breaks Aθ̇ = 0 (simulators do the same). Press Play.`)}`);
+    out.push(`${P_('What the block solve does, by hand. Solve the top row for θ̈, put it into the bottom row:')}
+${E(`θ̈ = M⁻¹(τ − h − Aᵀλ)
+A M⁻¹(τ − h) − (A M⁻¹ Aᵀ) λ + Ȧθ̇ = 0
+λ = (A M⁻¹ Aᵀ)⁻¹ [ A M⁻¹(τ − h) + Ȧθ̇ ]`)}
+${E(mat(md.Lc, 4, 'AM⁻¹Aᵀ') + `
+A M⁻¹(τ − h) = ${v3(mv(md.AMi, sub(tau, md.h)), 4)}
+Ȧθ̇          = ${v3(md.Adq, 4)}
+λ            = ${v3(md.lam, 3)}`)}
+${ul(['<b>A M⁻¹ Aᵀ</b> (k × k): push the hand with 1 N along a locked direction, how fast does it accelerate along it? It is Λ⁻¹ (task-space page) restricted to the locked directions: one over the mass the contact feels.', '<b>A M⁻¹(τ − h)</b>: how fast the hand would accelerate into the contact if the contact were not there.', '<b>So λ = mass × the acceleration it must cancel.</b> Nothing more mysterious than F = m a.'])}`);
+    const PAt = mul(md.P, md.At), PP = mul(md.P, md.P), Pdiff = Math.max(...PP.flat().map((x, i) => Math.abs(x - md.P.flat()[i])));
+    out.push(`${P_('<b>What we want:</b> equations for the motion that do not contain λ at all. (Often λ does not interest you, or you want to choose it yourself.) <b>Trick:</b> find a matrix P that kills Aᵀ, P Aᵀ = 0, and multiply the whole equation by it:')}
+${E(`τ = M θ̈ + h + Aᵀλ
+P τ = P(M θ̈ + h) + (P Aᵀ) λ = P(M θ̈ + h)        ← λ gone`)}
+${P_('<b>Where P comes from:</b> put λ from step 7 back into M θ̈ = τ − h − Aᵀλ:')}
+${E(`M θ̈ = (τ − h) − Aᵀ(AM⁻¹Aᵀ)⁻¹AM⁻¹(τ − h) − Aᵀ(AM⁻¹Aᵀ)⁻¹Ȧθ̇
+    = [ I − Aᵀ(AM⁻¹Aᵀ)⁻¹AM⁻¹ ] (τ − h) − …
+    =            P            (τ − h) − …`)}
+${P_('“I minus the torque the contact will cancel.” Check it live:')}
+${E(mat(md.P, 3, 'P') + `
+
+P Aᵀ = ${v3(PAt.map(r => r.reduce((a, b) => a + Math.abs(b), 0)), 8)}  (sum |.| per row, ≈ 0)
+P·P − P: max ${Pdiff.toExponential(1)}   (a projection: applying it twice = once)
+rank P = n − k = ${3 - k}${k === 3 ? '   (box: P = 0, every torque only presses)' : ''}`)}
+${WARN('P is n × n but only rank n − k: not invertible. You cannot “cancel P” from Pτ = P(Mθ̈ + h); that would bring back the k equations λ was hiding in. Pτ = P(Mθ̈+h) holds exactly n − k independent equations: one per free direction.')}`);
+    const Pt = mv(md.P, tau), It = mv(md.Q, tau), mP = model(q, sim.qd, Pt);
+    out.push(`${P_('“P projects joint torques τ onto the joint torques that move the robot, eliminating the torques that push against the constraint and cause no motion.” Split any τ:')}
+${E(`τ = P τ + (I − P) τ
+(I − P) τ = Aᵀ [ (AM⁻¹Aᵀ)⁻¹AM⁻¹ τ ] = Aᵀ (some λ')     ← lies along the rows of A`)}
+${P_('(I − P)τ has the form Aᵀ(something): exactly the form of a contact torque. The contact absorbs it by changing λ; it produces no acceleration. Check with your torque sliders:')}
+${E(`τ            = ${v3(tau, 2)}
+P τ          = ${v3(Pt, 2)}   (moves)
+(I − P) τ    = ${v3(It, 2)}   (only pushes)
+
+θ̈ with τ    = ${v3(md.qdd, 4)}   λ = ${v3(md.lam, 2)}
+θ̈ with P τ  = ${v3(mP.qdd, 4)}   λ = ${v3(mP.lam, 2)}   ← same θ̈, other λ`)}
+${P_('Why the M⁻¹ inside P (not a plain perpendicular projection)? “Causes no motion” means “causes no acceleration”, and acceleration = M⁻¹ × torque, so the split must be measured through the mass matrix. Change the sliders (τ₃ is a good one): the bars below the arm split: the blue part Pτ changes θ̈, the orange part (I − P)τ only changes λ. With only g(θ) the arm is held still; add τ₃ = 5 and watch θ̈ appear in both rows, identical.')}`);
+    const d = desired(sim.t, sim.anchor);
+    out.push(`${P_('<b>This is the payoff.</b> In inverse dynamics the unknown is τ, and the contact gives you a free choice. Pick an allowed motion θ̈_d (here from a task-space PD, like controller (c)) and pick the push λ_d:')}
+${E(`θ̈_d = J⁻¹(ẍ_cmd − J̇θ̇)         ẍ_cmd = ẍ_d + K_d(ẋ_d − ẋ) + K_p(x_d − x)
+τ    = M θ̈_d + h + Aᵀ λ_d
+       └── Pτ: the motion ──┘   └ (I−P)τ: the push ┘
+
+λ_d (sliders)  = ${v3(lamSet(k), 1)}
+λ measured     = ${v3(md.lam, 2)}`)}
+${ul([s === 0 ? 'Eraser: wipes z = z₀ + ' + f(sim.wipe, 2) + ' sin 2t (amplitude limited by the arm’s reach at this start pose) while pressing λ_x into the board. Change λ_x while it plays: the motion does not change, only the pressure. That is <b>hybrid motion–force control</b> (chapter 11): motion along free directions, force along locked ones.' : s === 1 ? 'Handle: swings the wrist φ = φ₀ + ' + f(sim.wipe, 2) + ' sin 2t (limited by reach) while pulling/pushing the handle with (λ_x, λ_z).' : 'Box: no motion at all (k = n). All of τ is Aᵀλ_d: the arm only squeezes the box.', 'Forward dynamics (Play in steps 5–7): τ given, solve θ̈ and λ together. Inverse: θ̈ given, τ = one Pτ + any Aᵀλ you like.', '<b>Humanoid:</b> same equation with the feet as contacts. Pτ = P(Mθ̈ + h) gives the leg torques without knowing the ground forces; or choose λ (foot forces) inside the friction cone and with λ_z ≥ 0 so the feet do not slip or lift — that choice is the QP in the card below.'])}`);
+    return head + out[St];
+  },
+  stats() { const md = model(sim.q, sim.qd, SL.st === 10 ? ctrlTau(sim.q, sim.qd, sim.t) : tauUser(sim.q));
+    return `<span><b>k</b>${md.k}</span><span><b>λ</b>${v3(md.lam, 1)}</span><span><b>drift</b>${f(nrm(md.err) * 1000, 3)} mm</span><span><b>t</b>${f(sim.t, 2)} s</span>`; },
+});
+</script>
+</body></html>

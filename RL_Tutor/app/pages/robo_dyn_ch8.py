@@ -481,6 +481,84 @@ def constrained_video_card() -> Card:
     return c
 
 
+CONSTRAINED_QA = [
+    ("What is a constraint?",
+     "A rule on where the robot can be (or how it can move) that the motors did not choose. "
+     "Something outside enforces it, and it can only do that by pushing. So a constraint "
+     "always comes as a pair: a rule and a force. Eraser on a board: the eraser cannot go "
+     "into the board (the board pushes back). Foot on the ground: the foot cannot sink, lift "
+     "or slide (the ground pushes up and friction holds it). Hand gripping a box: hand and "
+     "box move as one (the box pushes on the fingers). A loop (four-bar, two hands on one "
+     "wheel) is also a constraint: the chain must close."),
+    ("Why is a humanoid a constrained robot?",
+     "It is not bolted down. Its pelvis has 6 freedoms with no motor (floating base). The "
+     "only thing holding it up is the feet pressed on the floor. While a foot is planted its "
+     "pose is frozen (6 rules per foot in 3D), and every step changes which rules are "
+     "active. Controlling a humanoid is mostly choosing contacts and contact forces."),
+    ("Where does A(θ)θ̇ = 0 (Pfaffian) come from?",
+     "Write the rule on positions, b(θ) = 0 (e.g. x_hand(θ) − x_board = 0). It holds at all "
+     "times, so its time derivative is zero: (∂b/∂θ)θ̇ = A(θ)θ̇ = 0. For a hand contact A is "
+     "just the locked rows of the hand Jacobian. The velocity form also covers rules that "
+     "only exist as velocity rules (a rolling wheel cannot skid sideways)."),
+    ("Why are the constraints workless, and why do we care?",
+     "Power = force · velocity. A frictionless board pushes only perpendicular to itself, and "
+     "the eraser only moves along it, so force · velocity = 0. In joint terms: τ_con · θ̇ = 0 "
+     "for every allowed θ̇. We assume this because it pins down the shape of the unknown "
+     "force (next answer). Friction is not workless; it is added separately."),
+    ("Why τ_con = Aᵀλ? Is λ a scalar?",
+     "τ_con must be perpendicular to every allowed θ̇. The allowed θ̇ are the null space of "
+     "A, and the only vectors perpendicular to all of them are combinations of the rows of A: "
+     "τ_con = λ₁a₁ + … + λ_k a_k = Aᵀλ. Physically it is τ = JᵀF with the force only along "
+     "the locked directions, so only the rows of J in A survive. λ is a vector with k "
+     "entries, one per rule: the contact force components (N, or N·m for a moment). A plays "
+     "the role of the Jacobian and λ the role of F. It is called a Lagrange multiplier "
+     "because it is the extra unknown that enforces the rule; nobody tells you its value."),
+    ("What is unknown? What are we solving for?",
+     "The dynamics become τ = Mθ̈ + h + Aᵀλ (n equations). Forward dynamics (simulate): τ is "
+     "given, θ̈ (n) and λ (k) are unknown: k equations short. Inverse dynamics (control): "
+     "θ̈ is given, τ is unknown, but any λ works, so there are infinitely many τ. The rest "
+     "of the video fixes these two problems."),
+    ("Why take the time derivative of Aθ̇ = 0?",
+     "To get the k missing equations, and they must contain θ̈. Aθ̇ has no θ̈ in it, but Aθ̇ "
+     "stays 0 forever, so its derivative is 0 too: Aθ̈ + Ȧθ̇ = 0. It says the hand's "
+     "acceleration along the locked directions is zero. Stack it under the dynamics and you "
+     "have n + k equations for θ̈ and λ. Solving by hand gives "
+     "λ = (AM⁻¹Aᵀ)⁻¹[AM⁻¹(τ − h) + Ȧθ̇]: the mass the contact feels times the acceleration it "
+     "must cancel."),
+    ("What is P = I − Aᵀ(AM⁻¹Aᵀ)⁻¹AM⁻¹ for?",
+     "To get rid of λ. P is built so that PAᵀ = 0. Multiply τ = Mθ̈ + h + Aᵀλ by P and the λ "
+     "term vanishes: Pτ = P(Mθ̈ + h). It also appears by itself if you substitute λ back into "
+     "Mθ̈ = τ − h − Aᵀλ: you get Mθ̈ = P(τ − h) − (an Ȧθ̇ term). P has rank n − k, so it "
+     "cannot be cancelled: Pτ = P(Mθ̈ + h) is n − k equations, one per free direction."),
+    ("The narrator's sentence about P",
+     "Split any torque: τ = Pτ + (I − P)τ. The part (I − P)τ has the form Aᵀ(something), "
+     "exactly the form of a contact torque, so the contact absorbs it by changing λ and the "
+     "robot does not accelerate. Pτ is the part that actually moves the robot. Same θ̈ from "
+     "τ and from Pτ, only λ differs. Example: press an eraser harder into the board. The "
+     "motors work harder, the board pushes back harder, the eraser moves the same. M⁻¹ sits "
+     "inside P because 'causes no motion' means 'causes no acceleration', and acceleration "
+     "is M⁻¹ times torque."),
+    ("So what does it buy us?",
+     "Control. Choose an allowed motion θ̈_d and, separately, the push λ_d: "
+     "τ = Mθ̈_d + h + Aᵀλ_d. The first part sets the motion and the second sets the force, "
+     "without disturbing each other. That is hybrid motion-force control (chapter 11): "
+     "wipe along the board while pressing 10 N into it. For a humanoid the feet are the "
+     "contacts: choose foot forces that do not slip or pull, then the torques. The QP card "
+     "below makes that choice."),
+]
+
+
+def constrained_questions_card() -> Card:
+    c = Card("constrained dynamics: the questions, answered in plain words")
+    c.add(plain(
+        "These follow the video in order. The lab explorer below shows each answer live on "
+        "the 3R arm from the MuJoCo exercises, with three contacts: an eraser on a board "
+        "(k = 1), a hand holding a handle (k = 2) and a hand gripping a bolted box (k = 3)."))
+    for q, a in CONSTRAINED_QA:
+        c.add(body(f"<b>{q}</b><br>{a}"))
+    return c
+
+
 def qp_vs_newton_euler_card() -> Card:
     c = Card("Newton–Euler vs a QP: computing a torque vs choosing one")
     c.add(in_words(
