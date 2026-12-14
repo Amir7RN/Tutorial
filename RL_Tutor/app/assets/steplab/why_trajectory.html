@@ -1,0 +1,268 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Why trajectories? Path, time scaling and via points on the 3R arm</title>
+<link rel="stylesheet" href="steplab.css">
+<script src="arm3r.js"></script><script src="steplab.js"></script>
+<style>
+table.d{border-collapse:collapse;font-size:.82rem;margin:4px 0 9px;width:100%}
+table.d td,table.d th{border-bottom:1px solid var(--line);padding:3px 6px;text-align:left;vertical-align:top}
+table.d th{color:var(--muted)}
+.box{border-left:3px solid var(--a);padding:2px 0 2px 9px;margin:4px 0 9px}
+.warn{border-left:3px solid var(--b);padding:2px 0 2px 9px;margin:4px 0 9px}
+.steps{gap:2px}.step{padding:2px 8px}.step b{font-size:.82rem}.step .t{font-size:.82rem}
+</style>
+</head><body>
+<script>
+/* Pick-and-place with the planar 3R arm of the MuJoCo exercises (arm3r.js).
+   Hand starts at A = (0.6, −1.0), must end at B = (1.5, −1.0), gripper pointing down,
+   with a box between them. A trajectory = path θ(s) × time scaling s(t).
+   The controller is cell 6's computed torque, τ = RNEA(θ, θ̇, θ̈_d + K_d ė + K_p e),
+   clipped to motor limits.                                                                  */
+const f = SL.f, E = SL.eq, ul = SL.ul, mat = SL.mat, D2R = Math.PI / 180;
+const { add, sub, scl, mv } = A3;
+const v3 = (v, d = 2) => '(' + v.map(x => f(x, d)).join(', ') + ')';
+const P_ = s => `<p>${s}</p>`, BOX = s => `<div class="box">${s}</div>`, WARN = s => `<div class="warn">${s}</div>`;
+const tbl = (head, rows) => `<table class="d"><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;
+const JC = ['--d', '--e', '--f'], TC = ['--d', '--e', '--f'];
+const DOWN = -Math.PI / 2, XA = [0.6, -1.0, DOWN], XB = [1.5, -1.0, DOWN];
+const BOXR = { x0: .9, x1: 1.2, z0: -1.1, z1: -.72 }, TABLE = -1.1;
+const TMAX = [120, 70, 25];                         // motor limits, N·m
+const KP = 100, KD = 20;
+const BOUNDS = [-.5, 2.3, -1.4, 1.0];
+const TS = ['jump (no trajectory)', 'cubic', 'quintic', 'trapezoid', 'S-curve'];
+const PATHS = ['straight line in joint space', 'straight line for the hand', 'through a via point'];
+const ik = (x, q0) => A3.ikNewton(x, q0, 60).q;
+const QA = ik(XA, [-1.0, 2.0, -2.5]), QB = ik(XB, QA);
+
+/* ---------- time scalings s(t): returns [s, ṡ, s̈] ---------- */
+const table = (ta, j) => {                          // trapezoid (j = 0) or S-curve (j > 0) by numeric integration of s̈
+  const N = 2000, a = u => { const r = u <= .5 ? u : 1 - u, sg = u <= .5 ? 1 : -1;
+    if (r >= ta) return 0; let v = 1; if (j > 0) { if (r < j) v = r / j; else if (r > ta - j) v = (ta - r) / j; } return sg * v; };
+  const S = [[0, 0, a(0)]]; let s = 0, sd = 0;
+  for (let i = 1; i <= N; i++) { const u0 = (i - 1) / N, u1 = i / N, a0 = a(u0), a1 = a(u1), h = 1 / N;
+    s += sd * h + (2 * a0 + a1) * h * h / 6; sd += (a0 + a1) * h / 2; S.push([s, sd, a1]); }
+  const k = 1 / s; return S.map(r => [r[0] * k, r[1] * k, r[2] * k]); };
+const TRAP = table(.3, 0), SCUR = table(.3, .1);
+const look = (T, u) => { const x = Math.min(1, Math.max(0, u)) * (T.length - 1), i = Math.min(T.length - 2, Math.floor(x)), w = x - i;
+  return T[i].map((v, k) => v + (T[i + 1][k] - v) * w); };
+const scaling = (kind, t, T) => {
+  if (t <= 0) return [0, 0, 0]; if (t >= T) return [1, 0, 0];
+  const u = t / T;
+  if (kind === 0) return [1, 0, 0];
+  if (kind === 1) return [3 * u * u - 2 * u ** 3, (6 * u - 6 * u * u) / T, (6 - 12 * u) / (T * T)];
+  if (kind === 2) return [10 * u ** 3 - 15 * u ** 4 + 6 * u ** 5, (30 * u * u - 60 * u ** 3 + 30 * u ** 4) / T, (60 * u - 180 * u * u + 120 * u ** 3) / (T * T)];
+  const r = look(kind === 3 ? TRAP : SCUR, u); return [r[0], r[1] / T, r[2] / (T * T)];
+};
+
+/* ---------- paths θ(s): returns [θ, θ', θ''] (derivatives with respect to s) ---------- */
+let PATH = null;
+const buildPath = () => {
+  const kind = SL.v.path, via = [SL.v.vx / 100, SL.v.vz / 100, DOWN], stop = STOP;
+  if (kind === 0) { const d = sub(QB, QA); PATH = { kind, at: s => [add(QA, scl(d, s)), d, [0, 0, 0]] }; }
+  if (kind === 1) {                                 // IK along the straight hand line, tabulated, finite differences
+    const N = 200, Q = []; let q = QA.slice();
+    for (let i = 0; i <= N; i++) { const s = i / N; q = ik(add(XA, scl(sub(XB, XA), s)), q); Q.push(q.slice()); }
+    const d1 = Q.map((_, i) => { const a = Q[Math.max(0, i - 1)], b = Q[Math.min(N, i + 1)], h = (Math.min(N, i + 1) - Math.max(0, i - 1)) / N; return scl(sub(b, a), 1 / h); });
+    const d2 = d1.map((_, i) => { const a = d1[Math.max(0, i - 1)], b = d1[Math.min(N, i + 1)], h = (Math.min(N, i + 1) - Math.max(0, i - 1)) / N; return scl(sub(b, a), 1 / h); });
+    PATH = { kind, at: s => { const x = Math.min(1, Math.max(0, s)) * N, i = Math.min(N - 1, Math.floor(x)), w = x - i, L = (A, k) => add(scl(A[i], 1 - w), scl(A[i + 1], w));
+      return [L(Q), L(d1), L(d2)]; } };
+  }
+  if (kind === 2) {                                 // two cubic (Hermite) pieces in joint space, via at s = 0.5
+    const QV = ik(via, QA), m0 = scl(sub(QV, QA), 2), m2 = scl(sub(QB, QV), 2), mv_ = stop ? [0, 0, 0] : scl(add(m0, m2), .5);
+    const herm = (p0, p1, v0, v1, s, h) => { const u = s / h, d = 1 / h;
+      const H = [2 * u ** 3 - 3 * u * u + 1, u ** 3 - 2 * u * u + u, -2 * u ** 3 + 3 * u * u, u ** 3 - u * u];
+      const H1 = [6 * u * u - 6 * u, 3 * u * u - 4 * u + 1, -6 * u * u + 6 * u, 3 * u * u - 2 * u];
+      const H2 = [12 * u - 6, 6 * u - 4, -12 * u + 6, 6 * u - 2];
+      const comb = (c, k) => [0, 1, 2].map(j => (c[0] * p0[j] + c[1] * v0[j] * h + c[2] * p1[j] + c[3] * v1[j] * h) * k);
+      return [comb(H, 1), comb(H1, d), comb(H2, d * d)]; };
+    PATH = { kind, QV, via, mv: mv_, at: s => { s = Math.min(1, Math.max(0, s)); return s <= .5 ? herm(QA, QV, m0, mv_, s, .5) : herm(QV, QB, mv_, m2, s - .5, .5); } };
+  }
+  PATH.hand = []; PATH.hits = false;
+  for (let i = 0; i <= 120; i++) { const q = PATH.at(i / 120)[0], x = A3.fk(q); PATH.hand.push([x[0], x[1]]); if (hitsBox(q)) PATH.hits = true; }
+  PATH.ff = null;
+};
+const desired = t => { const T = SL.v.T / 10, [s, sd, sdd] = scaling(SL.v.ts, t, T), [q, q1, q2] = PATH.at(s);
+  return { q, qd: scl(q1, sd), qdd: add(scl(q2, sd * sd), scl(q1, sdd)), s, sd, sdd }; };
+/* peak feed-forward torque of a scaling along the current path: RNEA on the desired motion */
+const peakFF = kind => { const T = SL.v.T / 10, pk = [0, 0, 0];
+  if (kind === 0) return [Infinity, Infinity, Infinity];
+  for (let i = 0; i <= 160; i++) { const t = T * i / 160, [s, sd, sdd] = scaling(kind, t, T), [q, q1, q2] = PATH.at(s);
+    const tau = A3.rnea(q, scl(q1, sd), add(scl(q2, sd * sd), scl(q1, sdd))); tau.forEach((x, j) => pk[j] = Math.max(pk[j], Math.abs(x))); }
+  return pk; };
+
+/* ---------- collisions with the box ---------- */
+function hitsBox(q) { const P = A3.points(q);
+  for (let i = 0; i < 3; i++) for (let k = 0; k <= 20; k++) { const p = add(P[i], scl(sub(P[i + 1], P[i]), k / 20));
+    if (p[0] > BOXR.x0 && p[0] < BOXR.x1 && p[1] > BOXR.z0 && p[1] < BOXR.z1) return true; if (p[1] < TABLE - .01) return true; }
+  return false; }
+
+/* ---------- simulation: cell 6 controller (c) with motor limits ---------- */
+let STOP = false;
+const sim = { q: QA.slice(), qd: [0, 0, 0], t: 0, path: [], tau: [], err: [], hit: false, sat: false, emax: 0, tpk: [0, 0, 0] };
+const reset = () => Object.assign(sim, { q: QA.slice(), qd: [0, 0, 0], t: 0, path: [], tau: [], err: [], hit: false, sat: false, emax: 0, tpk: [0, 0, 0] });
+const control = (q, qd, t) => { const d = desired(t), e = sub(d.q, q).map(A3.wrap), ed = sub(d.qd, qd);
+  const raw = A3.rnea(q, qd, add(add(d.qdd, scl(ed, KD)), scl(e, KP)));
+  return { d, raw, tau: raw.map((x, j) => Math.max(-TMAX[j], Math.min(TMAX[j], x))) }; };
+
+let MAIN = null;
+SL.app({
+  title: 'Why trajectories? The 3R arm moves a part over a box',
+  sub: 'Same arm, same controller as cell 6 of the MuJoCo exercises. The hand must go from A to B, gripper down, without hitting the box. Steps 1–6 add one idea each: no trajectory, path vs trajectory, time scalings, two kinds of straight line, a via point. Play runs the arm; the via point can be dragged.',
+  view: '2d',
+  legend: [['--bad', 'box and table'], ['--grey', 'desired arm (ghost)'], ['--a', 'planned hand path'], ['--b', 'actual hand path'], ['--c', 'via point']],
+  controls: [
+    { id: 'ts', label: 'time scaling', min: 0, max: 4, value: 2, fmt: x => TS[x] },
+    { id: 'path', label: 'path', min: 0, max: 2, value: 2, fmt: x => PATHS[x] },
+    { id: 'T', label: 'duration T', min: 5, max: 40, value: 20, fmt: x => (x / 10).toFixed(1) + ' s' },
+    { id: 'vx', label: 'via x', min: 70, max: 140, value: 105, fmt: x => (x / 100).toFixed(2) + ' m' },
+    { id: 'vz', label: 'via z', min: -80, max: 40, value: -30, fmt: x => (x / 100).toFixed(2) + ' m' },
+  ],
+  onControl(id) { SL.stopPlay && SL.stopPlay(); if (id === 'path' || id === 'vx' || id === 'vz') buildPath(); reset(); },
+  buttons: [{ label: 'Stop at the via point', toggle: true, pressed: false, onclick: e => { STOP = !STOP; e.setAttribute('aria-pressed', STOP); buildPath(); reset(); SL.redraw(); } }],
+  drag: () => [{ pos: () => [SL.v.vx / 100, SL.v.vz / 100], panel: () => SL.v.path === 2 ? MAIN : null,
+    set: p => { SL.setControl('vx', Math.round(Math.max(70, Math.min(140, p[0] * 100)))); SL.setControl('vz', Math.round(Math.max(-80, Math.min(40, p[1] * 100)))); buildPath(); reset(); } }],
+  setup() { buildPath(); reset(); },
+  onStep(i) { SL.stopPlay && SL.stopPlay();
+    const pre = [[2, 2, 20], [0, 0, 20], [2, 0, 20], [null, 0, null], [2, 1, 20], [2, 2, 20], [null, null, null]][i];
+    ['ts', 'path', 'T'].forEach((k, j) => { if (pre[j] !== null) SL.setControl(k, pre[j]); });
+    buildPath(); reset(); },
+  play: { tick(dt) { const h = .001; let n = Math.max(1, Math.round(dt / h));
+    while (n--) { const c = control(sim.q, sim.qd, sim.t), qdd = A3.fd(sim.q, sim.qd, c.tau);
+      if (c.raw.some((x, j) => Math.abs(x) > TMAX[j])) sim.sat = true;
+      c.tau.forEach((x, j) => sim.tpk[j] = Math.max(sim.tpk[j], Math.abs(x)));
+      sim.qd = add(sim.qd, scl(qdd, h)); sim.q = add(sim.q, scl(sim.qd, h)); sim.t += h;
+      if (Math.round(sim.t * 1000) % 10 === 0) { const x = A3.fk(sim.q), xd = A3.fk(c.d.q), e = Math.hypot(x[0] - xd[0], x[1] - xd[1]);
+        sim.path.push([x[0], x[1]]); sim.tau.push([sim.t, c.tau]); sim.err.push([sim.t, e]); sim.emax = Math.max(sim.emax, e); if (hitsBox(sim.q)) sim.hit = true; } }
+    if (sim.t > SL.v.T / 10 + 1.5) SL.stopPlay(); } },
+  reset() { reset(); },
+  steps: [
+    ['The goal: move a part from A to B', 'IK already gives θ_A and θ_B. The question of chapter 9: what should θ_d(t) be in between, for every t? Play shows the answer we end with.'],
+    ['No trajectory: hand the goal straight to the controller', 'θ_d = θ_B from t = 0. The error is huge, K_p e asks for hundreds of N·m, the motors saturate, the hand takes an unplanned route.'],
+    ['Path vs trajectory', 'Path θ(s): only the shape, s from 0 to 1. Trajectory θ(s(t)): the shape plus a timetable. Change T: same curve, different dots.'],
+    ['Time scalings: cubic, quintic, trapezoid, S-curve', 'All start and stop at rest. They differ in what jumps: acceleration (cubic, trapezoid) or nothing (quintic, S-curve), and in peak torque.'],
+    ['Which straight line? joint space vs hand', 'A straight line in θ makes the hand curve; a straight hand line needs IK at every s. Both go through the box here.'],
+    ['Via points: go over the box', 'Make the path pass through a point above the box. Drag it. Pass through without stopping, or stop there.'],
+    ['Run it and compare', 'Pick any path, scaling and T. Play: peak torque, saturation, tracking error, collision.'],
+  ],
+  draw(Pl) {
+    const St = SL.st, A = Pl.panel(0, 0, 1, .6, BOUNDS); MAIN = A; A.grid(.5); A.axes();
+    A.line([BOUNDS[0], TABLE], [BOUNDS[1], TABLE], '--bad', 3);
+    for (let x = BOUNDS[0]; x < BOUNDS[1]; x += .12) A.line([x, TABLE], [x - .08, TABLE - .08], '--bad', 1.2);
+    A.poly([[BOXR.x0, BOXR.z0], [BOXR.x1, BOXR.z0], [BOXR.x1, BOXR.z1], [BOXR.x0, BOXR.z1]], '--bad', 2.5, null, '--bad', true);
+    A.text([BOXR.x0, BOXR.z1], 'box', '--bad', 4, -6, { size: 12 });
+    [[XA, 'A (pick)'], [XB, 'B (place)']].forEach(([x, l]) => { A.dot([x[0], x[1]], 6, '--c', true); A.text([x[0], x[1]], l, '--c', -24, 22, { size: 12 }); });
+    A.poly(PATH.hand, '--a', 2.5, [6, 4]);
+    if (St === 4) { const d = sub(QB, QA), pts = []; for (let i = 0; i <= 60; i++) { const x = A3.fk(add(QA, scl(d, i / 60))); pts.push([x[0], x[1]]); }
+      if (SL.v.path !== 0) A.poly(pts, '--grey', 2, [3, 3]); A.line([XA[0], XA[1]], [XB[0], XB[1]], '--grey', 1, [3, 3]); }
+    if (SL.v.path === 2) { const v = PATH.via; A.dot([v[0], v[1]], 9, '--c', true); A.text([v[0], v[1]], 'via (drag)', '--c', 12, -8, { size: 12 }); }
+    if (St === 2 || St === 3) {                    // dots every 0.1 s along the planned path
+      const T = SL.v.T / 10; for (let t = 0; t <= T + 1e-9; t += .1) { const x = A3.fk(desired(t).q); A.dot([x[0], x[1]], 3.5, '--e'); } }
+    const d = desired(sim.t);
+    A.arm(A3.points(d.q), { ghost: true });
+    A.poly(sim.path, '--b', 2);
+    A.arm(A3.points(sim.q), { jc: JC, col: sim.hit ? '--bad' : null });
+    A.text([BOUNDS[0] + .05, BOUNDS[3] - .1], `${TS[SL.v.ts]} · ${PATHS[SL.v.path]} · T = ${f(SL.v.T / 10, 1)} s · t = ${f(sim.t, 2)} s`, '--muted', 0, 0, { size: 12 });
+    if (PATH.hits) A.text([BOUNDS[0] + .05, BOUNDS[3] - .22], 'the planned arm passes through the box', '--bad', 0, 0, { size: 12 });
+    if (sim.hit) A.text([BOUNDS[0] + .05, BOUNDS[3] - .34], 'COLLISION: the real arm hit the box/table', '--bad', 0, 0, { size: 13 });
+
+    if (St === 3) {                                // s, ṡ, s̈ of the chosen scaling (normalised by T)
+      const T = SL.v.T / 10, k = SL.v.ts, ss = [], sd = [], sa = [];
+      for (let i = 0; i <= 200; i++) { const t = T * i / 200, r = scaling(k, t, T); ss.push([t, r[0]]); sd.push([t, r[1] * T / 2]); sa.push([t, r[2] * T * T / 8]); }
+      if (k === 0) { ss.splice(0, 1, [0, 0], [1e-6, 1]); }
+      Pl.panel(0, .62, .5, .38, [0, T, -1.1, 1.1], false).series([{ pts: ss, cl: '--a', label: 's' }, { pts: sd, cl: '--e', label: 'ṡ·T/2' }, { pts: sa, cl: '--b', label: 's̈·T²/8' }], { title: TS[k] + ': s(t) and its derivatives (scaled)' });
+    } else {
+      const tm = Math.max(SL.v.T / 10 + 1.5, sim.t), ser = [0, 1, 2].map(j => ({ pts: sim.tau.map(p => [p[0], p[1][j]]), cl: TC[j], label: 'τ' + (j + 1) }));
+      ser.push({ pts: [[0, TMAX[2]], [tm, TMAX[2]]], cl: '--grey', dash: [4, 4], label: '±τ₃ limit' }, { pts: [[0, -TMAX[2]], [tm, -TMAX[2]]], cl: '--grey', dash: [4, 4] });
+      Pl.panel(0, .62, .5, .38, [0, tm, -130, 130], false).series(ser, { title: 'motor torques (Play)', yl: 'N·m, limits ' + TMAX.join('/') });
+    }
+    const R = Pl.panel(.51, .62, .49, .38, [0, 1, 0, 1], false); R.frame('live');
+    const lines = [[`θ_d = ${v3(d.q.map(x => x / D2R), 1)}°`, '--muted'], [`θ   = ${v3(sim.q.map(x => x / D2R), 1)}°`, '--ink'],
+      [`s = ${f(d.s, 3)}  ṡ = ${f(d.sd, 3)}  s̈ = ${f(d.sdd, 2)}`, '--a'],
+      [`peak |τ| = ${v3(sim.tpk, 0)} N·m`, '--c'], [`saturated: ${sim.sat ? 'YES' : 'no'}`, sim.sat ? '--bad' : '--c'],
+      [`max hand error = ${f(sim.emax * 1000, 1)} mm`, '--b'], [`hit box/table: ${sim.hit ? 'YES' : 'no'}`, sim.hit ? '--bad' : '--c']];
+    lines.forEach(([s, c], i) => R.label(R.x + 10, R.y + 40 + i * 24, s, c, { mono: true, size: 12 }));
+  },
+  math(St) {
+    const T = SL.v.T / 10, out = [];
+    out.push(`${P_('<b>What we already have.</b> IK (with the twist / log of T as the error) answers <i>where</i>: θ_A = ' + v3(QA.map(x => x / D2R), 1) + '°, θ_B = ' + v3(QB.map(x => x / D2R), 1) + '°. The twist inside IK is a direction to step in one <i>iteration</i> of the solver; it says nothing about how the real arm should move over real time.')}
+${P_('<b>What the controller needs.</b> Every controller of cell 6 asks for θ_d(t), θ̇_d(t), θ̈_d(t) (or x_d, ẋ_d, ẍ_d) at <b>every</b> instant:')}
+${E('τ = RNEA(θ, θ̇, θ̈_d + K_d(θ̇_d − θ̇) + K_p(θ_d − θ))')}
+${BOX('<b>You already used a trajectory.</b> desired(t) in cell 6 returned x_d = c + r(cos ωt, sin ωt) and its two derivatives. That is a path (the circle) times a time scaling (constant speed, s = ωt). Chapter 9 is how to write desired(t) for any move — above all one that must start and stop at rest, avoid obstacles and respect motor limits.')}
+${P_('Press Play: the hand lifts over the box and puts the part down at B. The rest of the steps show why each ingredient is there.')}`);
+    out.push(`${P_('Give the controller only the goal: θ_d(t) = θ_B, θ̇_d = θ̈_d = 0 from t = 0 (a step). That is what “just use IK and the twist” amounts to for a real arm.')}
+${E(`e(0) = θ_B − θ_A = ${v3(sub(QB, QA).map(x => x / D2R), 1)}°
+K_p e(0) ≈ ${v3(sub(QB, QA).map(x => x * KP), 0)} rad/s² asked for
+τ requested at t = 0: ${v3(A3.rnea(QA, [0, 0, 0], scl(sub(QB, QA), KP)), 0)} N·m   (limits ${TMAX.join(', ')})`)}
+${ul(['The motors saturate: the computed-torque guarantee (ë + K_dė + K_pe = 0) no longer holds, the arm does whatever the clipped torques give.', 'The hand route is not designed by anyone: here it swings through the box.', 'Huge jerk at t = 0 shakes gearboxes and anything the gripper holds; a person next to it gets no warning.', 'Lower K_p to soften it and you lose tracking everywhere else. A trajectory lets you keep stiff gains <b>and</b> ask only for feasible motions.'])}
+${P_('Press Play and watch the torque plot hit the limits.')}`);
+    out.push(`${P_('<b>Path</b>: a curve in configuration space, θ(s) with s from 0 to 1. Pure geometry: which configurations, in which order. No time, no speed.')}
+${P_('<b>Time scaling</b>: s(t) for t from 0 to T. Pure timing: how far along the path at each moment.')}
+${P_('<b>Trajectory</b> = path ∘ time scaling: θ(t) = θ(s(t)). Chain rule gives what the controller needs:')}
+${E(`θ̇ = θ'(s) ṡ
+θ̈ = θ'(s) s̈ + θ''(s) ṡ²
+now: s = ${f(desired(sim.t).s, 3)}`)}
+${ul(['The orange dots are placed every 0.1 s. Change T: the dashed curve (the path) does not move; the dots spread or crowd (the timing).', 'Why split them: geometry (avoid the box, stay away from singularities and joint limits) is a different problem from timing (stay under speed, acceleration and torque limits). Solve each once; combine.', 'Road-trip picture: the route on the map is the path; the speedometer over time is the time scaling; the trip you actually drive is the trajectory.'])}`);
+    const pk = [0, 1, 2, 3, 4].map(peakFF), cur = SL.v.ts;
+    out.push(`${P_('Every scaling has s(0) = 0, s(T) = 1, ṡ = 0 at both ends (start and stop at rest). The order of the polynomial is just the number of conditions you want to meet:')}
+${tbl(['scaling', 'conditions it meets', 'what jumps', 'used for'], [
+  ['cubic (3rd order, 4 coefficients)', 's and ṡ at both ends: 4', 's̈ jumps at t = 0 and T (infinite jerk)', 'simple point-to-point moves, via-point segments'],
+  ['quintic (5th order, 6 coefficients)', '+ s̈ = 0 at both ends: 6', 'nothing (jerk finite)', 'smooth moves: flexible arms, exoskeletons, carrying liquids'],
+  ['trapezoid', 'top speed and max acceleration', 's̈ jumps 4 times', 'fastest move under v and a limits; industrial default'],
+  ['S-curve', 'trapezoid + a jerk limit', 'nothing', 'fast and smooth: CNC, pick-and-place lines'],
+])}
+${P_('Peak torque the RNEA says each needs on <b>this path</b> with T = ' + f(T, 1) + ' s (feed-forward, before any error):')}
+${tbl(['scaling', 'τ₁', 'τ₂', 'τ₃', 'within limits?'], [0, 1, 2, 3, 4].map(k => [(k === cur ? '<b>' : '') + TS[k] + (k === cur ? '</b>' : ''), ...pk[k].map(x => isFinite(x) ? f(x, 1) : '∞'), pk[k].every((x, j) => x <= TMAX[j]) ? 'yes' : '<b>no</b>']))}
+${P_('At a slow T (2 s) the peaks are nearly equal: holding the arm up against gravity dominates. Set T = 0.8 s and the motion terms show: cubic ≈ 88, trapezoid ≈ 92, S-curve ≈ 119, quintic ≈ 120+ N·m on the via path — the smoother the start, the harder the middle.')}
+${P_('Lower T until some row says “no”: that is where you must slow down. Picking the fastest T (or s(t)) that stays inside the torque limits is the time-optimal problem of the next page.')}`);
+    out.push(`${P_('Even with a good scaling, you still choose the <b>shape</b>. Two natural straight lines:')}
+${tbl(['', 'straight in joint space', 'straight for the hand'], [
+  ['formula', 'θ(s) = θ_A + s(θ_B − θ_A)', 'x(s) = x_A + s(x_B − x_A), θ(s) = IK(x(s))'],
+  ['hand path', 'a curve (grey dotted)', 'a straight line'],
+  ['cost', 'free: no IK', 'IK at every s (warm start)'],
+  ['risk', 'hand may swing where you did not expect', 'can pass a singularity or out of reach'],
+])}
+${WARN(`Here <b>both</b> go through the box (planned path hits it: ${PATH.hits ? 'yes' : 'no'}). Neither line knows the box exists. You need to change the shape: a via point.`)}`);
+    const pv = PATH.kind === 2 ? PATH : null;
+    out.push(`${P_('A <b>via point</b> is a configuration the trajectory must pass through between start and goal, usually <b>without stopping</b>. Here: the hand at the via point (above the box), gripper down; θ_via from IK.')}
+${E(pv ? `via = (${f(pv.via[0], 2)}, ${f(pv.via[1], 2)}) m   θ_via = ${v3(pv.QV.map(x => x / D2R), 1)}°
+segment 1: cubic in s from θ_A to θ_via,  segment 2: θ_via to θ_B
+velocity at the via (dθ/ds) = ${v3(pv.mv, 2)}   ${STOP ? '(stops there)' : '(average of the two slopes: passes through)'}
+planned arm clears the box: ${pv && !PATH.hits ? 'yes' : 'NO'}` : 'select path = via point')}
+${P_('Each piece is a cubic, matched in θ <b>and</b> θ̇ at the via: the motion is smooth (book 9.3 does the same with 4 coefficients per joint per segment). <b>Drag the via point</b> lower until the arm clips the box. Toggle “stop at the via point”: θ̇ = 0 at the via changes the <b>shape</b> of both cubic pieces, not just the timing — with this via the arm now clips the box. The velocity you choose at a via point is part of the path design.')}
+${P_('<b>What via points are used for:</b>')}
+${ul(['<b>Obstacles</b>: go over the box, around a column — this page.', '<b>Approach direction</b>: a pre-grasp point above the part so the gripper comes down vertically, not sideways into it.', '<b>Shapes</b>: welding seams, writing, the MuJoCo circle — a list of via points is a path through all of them.', '<b>Planner output</b>: A* / RRT (page after next) return a chain of waypoints; via-point splines turn them into a smooth trajectory.', '<b>Teaching</b>: an operator records a few key poses; the robot interpolates between them.'])}`);
+    out.push(`${P_('Play with any combination. Things to compare (same K_p = 100, K_d = 20, motor limits ' + TMAX.join('/') + ' N·m):')}
+${tbl(['try', 'expect'], [
+  ['jump, any path', 'every motor saturates, the hand swings through the box (the error shown is just the distance A→B at t = 0)'],
+  ['quintic, via, T = 2 s', 'peak ≈ 49 N·m, no saturation, error ≈ 2 mm, clears the box'],
+  ['cubic vs quintic, via, T = 0.8 s', 'cubic peaks ≈ 88 N·m with torque steps at start/end; quintic is smooth but peaks higher and hits the 120 N·m limit: smoothness costs peak torque'],
+  ['trapezoid / S-curve, via, T = 0.8 s', 'trapezoid ≈ 92 N·m with jumps; S-curve ≈ 119 N·m, ramps'],
+  ['joint line or hand line, T = 2 s', 'tracks to ~1 mm, but faithfully tracks a path that goes through the box'],
+  ['quintic, via, T = 0.5 s', 'too fast: saturates, loses the path, hits the box'],
+])}
+${P_('<b>In your Spyder file</b>, replace desired(t) with a joint trajectory and feed controller (c) with it:')}
+${E(`def s_quintic(t, T):
+    u = np.clip(t / T, 0, 1)
+    return 10*u**3 - 15*u**4 + 6*u**5, (30*u**2 - 60*u**3 + 30*u**4)/T, (60*u - 180*u**2 + 120*u**3)/T**2
+
+def herm(p0, p1, v0, v1, u, h):          # one cubic piece, u in [0,1], piece length h in s
+    H  = [2*u**3-3*u**2+1, u**3-2*u**2+u, -2*u**3+3*u**2, u**3-u**2]
+    H1 = [6*u**2-6*u, 3*u**2-4*u+1, -6*u**2+6*u, 3*u**2-2*u]
+    H2 = [12*u-6, 6*u-4, -12*u+6, 6*u-2]
+    f = lambda c, k: (c[0]*p0 + c[1]*v0*h + c[2]*p1 + c[3]*v1*h) * k
+    return f(H, 1), f(H1, 1/h), f(H2, 1/h**2)
+
+qA, qB = ik([0.6, -1.0, -pi/2], q0), ik([1.5, -1.0, -pi/2], qA)
+qV = ik([1.05, -0.3, -pi/2], qA)          # the via point above the box
+m0, m2 = 2*(qV - qA), 2*(qB - qV);  mV = (m0 + m2)/2
+
+def desired_q(t, T=2.0):
+    s, sd, sdd = s_quintic(t, T)
+    th, th1, th2 = herm(qA, qV, m0, mV, s/0.5, 0.5) if s <= 0.5 else herm(qV, qB, mV, m2, (s-0.5)/0.5, 0.5)
+    return th, th1*sd, th2*sd**2 + th1*sdd       # θ_d, θ̇_d, θ̈_d  → controller (c)`)}`);
+    return out[St];
+  },
+  stats() { return `<span><b>t</b>${f(sim.t, 2)} s</span><span><b>peak τ</b>${v3(sim.tpk, 0)}</span><span><b>sat</b>${sim.sat ? 'yes' : 'no'}</span><span><b>err</b>${f(sim.emax * 1000, 1)} mm</span><span><b>hit</b>${sim.hit ? 'yes' : 'no'}</span>`; },
+});
+</script>
+</body></html>

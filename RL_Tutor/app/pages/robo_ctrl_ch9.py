@@ -21,6 +21,74 @@ from .robo_space_rigid import in_words, video_tag
 from .robo_dyn_ch8 import _table
 
 
+WHY_TRAJECTORY_QA = [
+    ("We already used a twist to get from the current pose to the goal. Why design a trajectory?",
+     "The twist in IK (V_b = log(T_sb⁻¹ T_sd)) is the error direction for one iteration of a "
+     "solver. It answers where: it finds θ_goal. It says nothing about how the real arm, "
+     "with mass and motor limits, should travel there over real time. A controller needs "
+     "θ_d(t), θ̇_d(t) and θ̈_d(t) at every instant; a trajectory is exactly that."),
+    ("But in the MuJoCo exercise we just followed a desired path and it worked?",
+     "Because desired(t) in cell 6 already was a trajectory: x_d = c + r(cos ωt, sin ωt) "
+     "plus its two derivatives. That is a path (the circle) times a time scaling (constant "
+     "speed, s = ωt). We wrote it by hand because a circle is easy. Chapter 9 is how to "
+     "write desired(t) for any move, especially one that must start and stop at rest, avoid "
+     "obstacles and stay inside the motor limits. Note the circle run also started with a "
+     "jump: the hand was not on the circle at t = 0, so the first moments were a transient "
+     "the controller had to absorb."),
+    ("What goes wrong if I give the controller only the goal (θ_d = θ_goal from t = 0)?",
+     "The error at t = 0 is the whole distance, so K_p e asks for a huge torque. The motors "
+     "saturate, the computed-torque guarantee (ë + K_dė + K_pe = 0) no longer holds, and the "
+     "arm takes a route nobody designed, through whatever is in the way. The jolt at t = 0 "
+     "shakes gearboxes and anything the gripper holds. Lowering the gains softens it but "
+     "ruins tracking everywhere else. With a trajectory you keep stiff gains and only ask "
+     "for motions the motors can deliver."),
+    ("Path vs trajectory?",
+     "A path θ(s), s from 0 to 1, is pure geometry: which configurations, in what order. A "
+     "time scaling s(t), t from 0 to T, is pure timing: how far along the path you are at "
+     "each moment. The trajectory is both: θ(t) = θ(s(t)), with θ̇ = θ'(s)ṡ and "
+     "θ̈ = θ'(s)s̈ + θ''(s)ṡ². Splitting them lets you design the geometry (avoid obstacles, "
+     "singularities, joint limits) separately from the timing (speed, acceleration, torque "
+     "limits). Road trip: the route on the map is the path, the speedometer is the time "
+     "scaling, the drive you actually do is the trajectory."),
+    ("Why 3rd-order, 5th-order, trapezoid, S-curve?",
+     "The order is the number of conditions you want. Cubic, 4 coefficients: start and end "
+     "position and zero start and end velocity. But its acceleration jumps at both ends "
+     "(infinite jerk). Quintic, 6 coefficients: also zero start and end acceleration, so it "
+     "is smooth; good for flexible arms, exoskeletons, carrying liquids; it costs a higher "
+     "peak speed and torque. Trapezoid: full acceleration, cruise, full braking: the fastest "
+     "move under a speed and an acceleration limit, the industrial default, but acceleration "
+     "jumps. S-curve: a trapezoid with a jerk limit, fast and smooth: CNC machines and "
+     "pick-and-place lines."),
+    ("What are via points for?",
+     "A via point is a configuration the motion must pass through between start and goal, "
+     "usually without stopping. Uses: going around obstacles (over a box), a fixed approach "
+     "direction (a pre-grasp point above a part so the gripper comes straight down), shapes "
+     "(a weld seam, writing, a circle as a list of points), turning a planner's waypoints "
+     "(A*, RRT) into a smooth motion, and replaying a few key poses an operator taught. "
+     "Each segment is a cubic matched in position and velocity at the via points, so the "
+     "robot flows through them."),
+    ("A via point in the MuJoCo 3R example?",
+     "Pick at A = (0.6, −1.0), place at B = (1.5, −1.0), gripper pointing down, with a box "
+     "in between. A straight line in joint space and a straight line for the hand both pass "
+     "through the box. Add a via point at (1.05, −0.3) above the box, solve IK there, and "
+     "join A → via → B with two cubic pieces. Time-scale it with a quintic, and feed θ_d, "
+     "θ̇_d, θ̈_d to controller (c) of cell 6 in place of desired(t). In the lab below with "
+     "T = 2 s: peak torque about 49 N·m, no saturation, error about 2 mm, the box is cleared. "
+     "Jumping to the goal instead saturates every motor and swings through the box. The "
+     "Python for this is in the last step of the lab."),
+]
+
+
+def why_trajectory_card() -> Card:
+    c = Card("why trajectories at all? the questions, answered in plain words")
+    c.add(plain(
+        "Read these first. The lab explorer below shows each answer on the 3R arm from the "
+        "MuJoCo exercises, with the same computed-torque controller and motor limits."))
+    for q, a in WHY_TRAJECTORY_QA:
+        c.add(body(f"<b>{q}</b><br>{a}"))
+    return c
+
+
 # ---------------------------------------------------------------- page 141
 def path_video_card() -> Card:
     c = Card("video 9.1–9.2, part 1 — trajectory = path + time scaling")

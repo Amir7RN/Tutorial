@@ -70,6 +70,10 @@ class TimeScalingPage(Page):
             "road trip: the route on the map versus your speedometer. s runs "
             "from 0 (start) to 1 (end) along the path, and s(t) says how far "
             "along you are at time t."))
+        self.add(ch9.why_trajectory_card())
+        self.add(StepLab("why_trajectory.html",
+                         "why trajectories: jump vs path × time scaling vs via point",
+                         height=960, prefix="Lab explorer · "))
 
         t = Card("three standard time scalings")
         t.add(math_label(r"\mathrm{cubic:}\ s=3\left(\frac{t}{T}\right)^2-2\left(\frac{t}{T}\right)^3"
