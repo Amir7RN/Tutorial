@@ -1,0 +1,522 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dynamics review: the 3R arm, coded</title>
+<link rel="stylesheet" href="steplab.css">
+<script src="arm3r.js"></script><script src="steplab.js"></script>
+<style>
+table.d{border-collapse:collapse;font-size:.82rem;margin:4px 0 9px;width:100%}
+table.d td,table.d th{border-bottom:1px solid var(--line);padding:3px 6px;text-align:left;vertical-align:top}
+table.d th{color:var(--muted)}
+.box{border-left:3px solid var(--a);padding:2px 0 2px 9px;margin:4px 0 9px}
+.warn{border-left:3px solid var(--b);padding:2px 0 2px 9px;margin:4px 0 9px}
+.steps{gap:2px}.step{padding:2px 8px}.step b{font-size:.82rem}.step .t{font-size:.82rem}
+</style>
+</head><body>
+<script>
+/* Review labs for the planar 3R arm coded in mujoco_3r/my_3r.py.
+   One file, eight explorers, chosen by the URL fragment: #topic=fk|jac|ik|mass|cg|rnea|fd|ctrl.
+   Every number is computed live by arm3r.js, which mirrors the Python code
+   (planar twists (ω, vx, vz), exp_planar, Ad_Planar, ad_planar, RNEA, …). */
+const f = SL.f, E = SL.eq, ul = SL.ul, ol = SL.ol, mat = SL.mat, D2R = Math.PI / 180;
+const v3 = (v, d = 3) => '(' + v.map(x => f(x, d)).join(', ') + ')';
+const P = s => `<p>${s}</p>`, BOX = s => `<div class="box">${s}</div>`, WARN = s => `<div class="warn">${s}</div>`;
+const tbl = (head, rows) => `<table class="d"><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;
+const ok = e => e < 1e-6 ? `<span class="pill ok">match, max diff ${e.toExponential(1)}</span>` : `<span class="pill bad">differ by ${f(e, 4)}</span>`;
+const maxd = (a, b) => Math.max(...a.flat().map((x, i) => Math.abs(x - b.flat()[i])));
+const sb = ['₁', '₂', '₃'], JC = ['--d', '--e', '--f'];
+const qv = () => [SL.v.q1 * D2R, SL.v.q2 * D2R, SL.v.q3 * D2R];
+const qdv = () => [SL.v.w1, SL.v.w2, SL.v.w3];
+const qControls = (a = [30, 45, -60]) => [
+  { id: 'q1', label: 'θ₁', min: -180, max: 180, value: a[0], fmt: x => x + '°' },
+  { id: 'q2', label: 'θ₂', min: -180, max: 180, value: a[1], fmt: x => x + '°' },
+  { id: 'q3', label: 'θ₃', min: -180, max: 180, value: a[2], fmt: x => x + '°' }];
+const wControls = (a = [1, -1.5, 2]) => [
+  { id: 'w1', label: 'θ̇₁', min: -3, max: 3, step: .1, value: a[0], fmt: x => (+x).toFixed(1) + ' rad/s' },
+  { id: 'w2', label: 'θ̇₂', min: -3, max: 3, step: .1, value: a[1], fmt: x => (+x).toFixed(1) + ' rad/s' },
+  { id: 'w3', label: 'θ̇₃', min: -3, max: 3, step: .1, value: a[2], fmt: x => (+x).toFixed(1) + ' rad/s' }];
+const setQ = a => { ['q1', 'q2', 'q3'].forEach((k, i) => SL.setControl(k, a[i])); SL.redraw(); };
+const R2 = (R, v) => [R[0][0] * v[0] + R[0][1] * v[1], R[1][0] * v[0] + R[1][1] * v[1]];
+const BOUNDS = [-2.6, 2.8, -2.5, 2.6];
+// pose triad of a 3×3 pose
+const tri = (A, T, lab, cl, k = .28) => { const p = A3.pof(T), a = A3.angle(T);
+  A.arrow(p, [k * Math.cos(a), k * Math.sin(a)], cl, 2); A.arrow(p, [-k * Math.sin(a), k * Math.cos(a)], cl, 2);
+  if (lab) A.text(p, lab, cl, -16, 18, { size: 12 }); };
+const base = (Pl, q, o = {}) => { const A = Pl.panel(0, 0, 1, o.h || 1, BOUNDS); A.grid(.5); A.axes();
+  A.text([BOUNDS[1] - .15, 0], 'x', '--muted', -4, -6); A.text([0, BOUNDS[3] - .1], 'z', '--muted', 6, 4);
+  if (o.ghost) A.arm(A3.points([0, 0, 0]), { ghost: true }); if (q) A.arm(A3.points(q), { jc: JC }); return A; };
+const head = q => `<p class="cg">θ = (${q.map(SL.deg).join(', ')}). Twists are (ω, v_x, v_z); poses are 3×3 [[R, p], [0, 1]]. L = (1, 0.8, 0.6) m, m = (2, 1.5, 1) kg.</p>`;
+
+/* ======================================================================= topics */
+const T = {};
+
+/* ---------------------------------------------------------------- 1. FK */
+T.fk = {
+  title: 'Forward kinematics: fk(q) → [x, z, φ]',
+  sub: 'What cell 1 asks, the product of exponentials as coded with exp_planar, and the bugs met on the way.',
+  legend: [['--grey', 'home pose'], ['--b', 'rotating about one joint'], ['--c', 'hand frame']],
+  controls: qControls(),
+  buttons: [{ label: 'Home (0, 0, 0)', onclick: () => setQ([0, 0, 0]) }, { label: 'Straight up (90, 0, 0)', onclick: () => setQ([90, 0, 0]) },
+    { label: '(90, −90, 0)', onclick: () => setQ([90, -90, 0]) }],
+  steps: [
+    ['What fk(q) asks', 'Input: three joint angles. Output: where the hand tip is (x, z) and which way the last link points (φ).'],
+    ['Screw axes S_i = (ω, v) with v = −ω × q', 'One per joint, read at home. No θ̇ inside: S is the axis, not a velocity.'],
+    ['exp_planar: R and p = (I − R) q', 'Turning about the point q moves x to q + R(x − q) = R x + (I − R) q. The same p as the book’s G(θ) v.'],
+    ['Multiply, then read the answer off T', 'T = e^{[S₁]θ₁} e^{[S₂]θ₂} e^{[S₃]θ₃} M. x = T[0,2], z = T[1,2], φ = atan2(T[1,0], T[0,0]).'],
+    ['The bugs I hit (keep this list)', 'θ̇ inside S, * instead of @, M as a 3-tuple, a pose row (c, s), pose_to_T(a, b, c), an undefined helper.'],
+  ],
+  draw(Pl) {
+    const q = qv(), St = SL.st, t = SL.ease(SL.anim);
+    const A = base(Pl, St === 2 ? null : q, { ghost: St >= 1 });
+    tri(A, A3.eye(3), '{s}', '--muted', .35);
+    if (St === 1) A3.S.forEach((S, i) => { const p = A3.jointPoint(S); A.dot(p, 8, JC[i], true); A.text(p, 'q' + sb[i] + ' = (' + f(p[0], 1) + ', 0)', JC[i], -10, 24 + 14 * i, { size: 12 }); });
+    if (St === 2) { const th = q[1] * t, pts = []; for (let k = 0; k <= 30; k++) { const Tk = A3.mul(A3.exp(A3.S[1], q[1] * k / 30), A3.Mh); pts.push(A3.pof(Tk)); }
+      A.poly(pts, '--b', 2, [5, 3]); A.arm(A3.points([0, th, 0]), { jc: JC }); A.dot(A3.jointPoint(A3.S[1]), 9, '--b', true);
+      tri(A, A3.mul(A3.exp(A3.S[1], th), A3.Mh), 'e^{[S₂]θ₂}M', '--c'); }
+    if (St === 0 || St >= 3) tri(A, A3.fkT(q), '{b}', '--c');
+  },
+  math(St) {
+    const q = qv(), x = A3.fk(q), xt = A3.fkTrig(q), Tm = A3.fkT(q);
+    const out = [];
+    out.push(`${P('<b>Cell 1 asks one thing:</b> given the three joint angles, where is the hand? Return the array <span class="m">[x, z, φ]</span>.')}
+${tbl(['', 'meaning'], [['x', 'how far the tip is to the right of the base (m)'], ['z', 'how high the tip is above the base (m)'], ['φ', 'which way the last link points, measured from +x (rad)']])}
+${P('The simplest answer, by adding up the links (each link points along the sum of the angles before it):')}
+${E(`x = L₁cos θ₁ + L₂cos(θ₁+θ₂) + L₃cos(θ₁+θ₂+θ₃) = ${f(xt[0], 4)}\nz = L₁sin θ₁ + L₂sin(θ₁+θ₂) + L₃sin(θ₁+θ₂+θ₃) = ${f(xt[1], 4)}\nφ = θ₁+θ₂+θ₃                                = ${SL.deg(A3.wrap(xt[2]))}`)}
+${BOX('Checks to know by heart: fk(0,0,0) = [2.4, 0, 0]; fk(90°,0,0) = [0, 2.4, 90°]; fk(90°,−90°,0) = [1.4, 1, 0]. The PoE version below must give the same numbers.')}`);
+    out.push(`${P('A revolute screw axis in the plane: ω = 1 (turns counter-clockwise), v = −ω × q with q a point on the axis. For q = (a, b): <b>v = (b, −a)</b>. Order inside S: <span class="m">(ω, v_x, v_z)</span>, the order exp_planar and Ad_Planar read.')}
+${tbl(['joint', 'where (q)', 'S = (ω, v_x, v_z)'], A3.S.map((S, i) => ['θ' + sb[i], v3(A3.jointPoint(S), 1), v3(S, 1)]))}
+${WARN('<b>No θ̇ in S.</b> My first try wrote S₁ = [q1dot, 0, −q1dot·L1]. S is the axis: the same for any speed; velocity is S·θ̇ later. Also: S₁ sits at the origin, so its v is 0, not −L₁; and −q2dot·L1+l2 means (−L₁) + l₂ by precedence.')}`);
+    const a = A3.exp(A3.S[1], q[1]), G = A3.G(q[1]), v = [A3.S[1][1], A3.S[1][2]], qq = A3.jointPoint(A3.S[1]);
+    const IRq = [(1 - Math.cos(q[1])) * qq[0] + Math.sin(q[1]) * qq[1], -Math.sin(q[1]) * qq[0] + (1 - Math.cos(q[1])) * qq[1]];
+    out.push(`${P('exp_planar(S, θ) builds e^{[S]θ} for a joint at q = (a, b):')}
+${E('a, b = −v_z, v_x            # q recovered from v = (b, −a)  ← this is q, NOT v\nR = [[c, −s], [s, c]]\np = (I − R) @ [a, b]\nT = [[R, p], [0, 1]]')}
+${P('<b>Why (I − R) q:</b> turning about q sends a point x to q + R(x − q) = R x + (I − R) q. Rotation R, shift (I − R) q.')}
+${P('<b>The book writes p = G(θ) v</b> with G(θ) = Iθ + (1−cos θ)[ω] + (θ − sin θ)[ω]². That is not (I − R) itself; the identity is G(θ) v = (I − R) q. Live, joint 2:')}
+${E(`G(θ₂) v  = ${v3(A3.mv(G, v), 4)}\n(I−R) q  = ${v3(IRq, 4)}\np in T   = ${v3(A3.pof(a), 4)}`)}
+${P('R comes from Rodrigues, R = I + sin θ[ω̂] + (1−cos θ)[ω̂]², which in the plane is just [[c, −s], [s, c]].')}`);
+    out.push(`${E('M0 = pose_to_T([L.sum(), 0, 0])           # hand at home: x = 1 + 0.8 + 0.6 = 2.4\nT  = exp_planar(S1, q[0]) @ exp_planar(S2, q[1]) @ exp_planar(S3, q[2]) @ M0\nreturn [T[0, 2], T[1, 2], arctan2(T[1, 0], T[0, 0])]')}
+${E(mat(Tm, 4, 'T'))}
+${tbl(['', 'PoE', 'trigonometry'], [['x', f(x[0], 5), f(xt[0], 5)], ['z', f(x[1], 5), f(xt[1], 5)], ['φ', SL.deg(x[2]), SL.deg(A3.wrap(xt[2]))]])}
+${ok(Math.max(Math.abs(x[0] - xt[0]), Math.abs(x[1] - xt[1]), Math.abs(A3.wrap(x[2] - xt[2]))))}
+${P('Order: joint 3 is applied first (right-most), then joint 2 carries it, then joint 1 carries both. Every S_i stays a home axis because the joints after it are written to its right.')}`);
+    out.push(`${tbl(['what I wrote', 'what happened', 'fix'], [
+      ['S1 = [q1dot, 0, −q1dot·L1]', 'S is an axis; no speed in it', 'S1 = (1, 0, 0)'],
+      ['exp**s1*theta1', 'not Python', 'a function exp_planar(S, θ)'],
+      ['A * B on arrays', 'element by element', 'A @ B'],
+      ['M0 = identity, [2.4, 0], …', 'a tuple, not a pose', '3×3 [[1,0,2.4],[0,1,0],[0,0,1]]'],
+      ['row 2 = [c, s, z]', 'not a rotation when φ ≠ 0', 'row 2 = [s, c, z]'],
+      ['pose_to_T(L.sum(), 0, 0)', 'TypeError: 3 arguments', 'pose_to_T([L.sum(), 0, 0])'],
+      ['exp_planar undefined', 'helper never run', 'define it above fk and run that cell'],
+      ['T uses s1 before it exists', 'Python runs top to bottom', 'define M0 and S first'],
+    ])}
+${P('<b>Python slicing used later:</b> T[:2, :2] is R, T[:2, 2] is p; A[:, i+1:] is “all rows, columns i+1 to the end”; L.sum() = 2.4; np.cumsum(L) = (1, 1.8, 2.4).')}`);
+    return head(q) + out[St];
+  },
+};
+
+/* ---------------------------------------------------------------- 2. Jacobian */
+T.jac = {
+  title: 'The Jacobian: hand velocity in world axes',
+  sub: 'Three routes to the same matrix (space + Meriam, body + rotate, derivative of fk), and why J⁻¹ (not Jᵀ) turns a hand velocity into joint speeds.',
+  legend: [['--d', 'column 1'], ['--e', 'column 2'], ['--f', 'column 3'], ['--a', 'v of the point at the origin'], ['--b', 'ω × p']],
+  controls: [...qControls([30, 45, -60]), { id: 'j', label: 'column j', min: 1, max: 3, value: 1, fmt: x => 'joint ' + x }],
+  buttons: [{ label: 'Arm up (90, 0, 0)', onclick: () => setQ([90, 0, 0]) }, { label: 'Arm flat (0, 0, 0)', onclick: () => setQ([0, 0, 0]) }],
+  steps: [
+    ['What jacobian(q) must return', '[ẋ, ż, φ̇] = J θ̇. Column j = the hand’s velocity when only joint j turns at 1 rad/s, in world axes.'],
+    ['Space Jacobian: twists, but v belongs to the origin', 'J_s columns = Ad(e^{[S₁]θ₁}…)S_j. Its v is the velocity of the body point passing through the origin.'],
+    ['Meriam carries it to the hand: ṗ = v + ω × p', 'v_B = v_A + ω × r. The twist gives v_A and ω, the formula moves them to the hand.'],
+    ['Body Jacobian: right point, turned axes', 'J_b = Ad(T⁻¹) J_s gives the hand’s velocity in the hand’s own axes. Rotate with R to get world axes.'],
+    ['The expected answer: differentiate fk', 'J = ∂fk/∂q from the trig formula. All three routes give one matrix.'],
+    ['J⁻¹ for velocities, Jᵀ for forces', 'θ̇ = J⁻¹ẋ is exact; θ̇ = Jᵀẋ is not. τ = JᵀF comes from power.'],
+  ],
+  draw(Pl) {
+    const q = qv(), St = SL.st, j = SL.v.j - 1, A = base(Pl, q), pts = A3.points(q), x = A3.fk(q), hand = [x[0], x[1]];
+    const Jw = A3.jacWorld(q), Js = A3.jacSpace(q), k = .35;
+    tri(A, A3.eye(3), '{s}', '--muted', .3);
+    if (St === 0 || St >= 4) [0, 1, 2].forEach(c => A.arrow(hand, [Jw[0][c] * k, Jw[1][c] * k], JC[c], 3, 'col ' + (c + 1)));
+    if (St === 1 || St === 2) {
+      const w = Js[0][j], v = [Js[1][j], Js[2][j]];
+      A.arrow([0, 0], scl2(v, k), '--a', 3, 'v (origin)');
+      A.dot(pts[j], 9, JC[j], true);
+      if (St === 2) { const wxp = [-w * x[1], w * x[0]]; A.arrow(hand, scl2(v, k), '--a', 2, null, [5, 3]); A.arrow(add2(hand, scl2(v, k)), scl2(wxp, k), '--b', 2, 'ω×p');
+        A.arrow(hand, [Jw[0][j] * k, Jw[1][j] * k], JC[j], 3.5, 'hand'); }
+    }
+    if (St === 3) { const Tm = A3.fkT(q), Jb = A3.jacBody(q), R = A3.Rof(Tm); tri(A, Tm, '{b}', '--c', .35);
+      A.arrow(hand, R2(R, [Jb[1][j] * k, Jb[2][j] * k]), JC[j], 3.5, 'R·v_b'); }
+  },
+  math(St) {
+    const q = qv(), j = SL.v.j - 1, x = A3.fk(q), Js = A3.jacSpace(q), Jw = A3.jacWorld(q), Jb = A3.jacBody(q), Jt = A3.jacTrig(q), Jr = A3.jacFromBody(q);
+    const out = [];
+    out.push(`${P('The check compares your J with MuJoCo’s <span class="m">mj_jacSite</span>: the hand’s velocity <b>in world axes</b>, because fk returns world numbers and every later use (IK error, circle target, OSC) is in world numbers.')}
+${E(mat(Jw, 3, 'J'))}
+${P('Column j: lock the other joints, turn joint j at 1 rad/s. The hand swings about joint j, so its velocity is (p_hand − p_joint) turned by 90°, and φ̇ = 1.')}
+${BOX('So yes: what we need is the <b>hand velocity</b>. Not the space twist, not the body twist — each is one step away.')}`);
+    out.push(`${E('S1 = (1, 0, 0);  S2 = (1, 0, −L1);  S3 = (1, 0, −(L1+L2))\nT1  = exp_planar(S1, q[0])\nT12 = T1 @ exp_planar(S2, q[1])\nJs  = column_stack([S1, Ad_Planar(T1) @ S2, Ad_Planar(T12) @ S3])')}
+${E(mat(Js, 3, 'J_s'))}
+${P(`Column ${j + 1} = (ω, v) = ${v3([Js[0][j], Js[1][j], Js[2][j]])}. Ad moves joint ${j + 1}’s axis to where the earlier joints have carried it: a joint at (a, b) gets (1, b, −a), the same −ω×q rule at its new place.`)}
+${WARN('v is the velocity of the point of the (imagined, extended) hand body that is passing through the <b>world origin</b> right now — not the hand. Ordering bug I had: writing S as (v_x, v_z, ω) while the helpers read (ω, v_x, v_z).')}`);
+    const w = Js[0][j];
+    out.push(`${P('Meriam’s rigid-body formula v_B = v_A + ω × r with A = the body point at the origin, r = p_hand. In the plane ω × (x, z) = ω (−z, x):')}
+${E(`ẋ = v_x − ω z = ${f(Js[1][j], 3)} − ${f(w, 0)}·${f(x[1], 3)} = ${f(Jw[0][j], 3)}\nż = v_z + ω x = ${f(Js[2][j], 3)} + ${f(w, 0)}·${f(x[0], 3)} = ${f(Jw[1][j], 3)}\nφ̇ = ω       = ${f(w, 0)}`)}
+${E('J[0] = Js[1] − Js[0]·z\nJ[1] = Js[2] + Js[0]·x\nJ[2] = Js[0]')}
+${P('The twist supplies v_A and ω; the formula carries them to the hand. You do not add “the twist plus Meriam”.')}`);
+    const R = A3.Rof(A3.fkT(q));
+    out.push(`${E('Jb = Ad_Planar(inv(T)) @ Js      # T = T_sb(q), the hand pose\nJ[:2] = R @ Jb[1:]                # hand axes → world axes\nJ[2]  = Jb[0]')}
+${E(mat(Jb, 3, 'J_b'))}
+${P(`J_b’s v is the right point (the hand) but measured along the hand’s own turned axes. Column ${j + 1}: v_b = ${v3([Jb[1][j], Jb[2][j]])} → R v_b = ${v3(R2(R, [Jb[1][j], Jb[2][j]]))} = world (ẋ, ż).`)}
+${tbl(['Jacobian', 'its v is the velocity of…', 'measured along…'], [['space J_s', 'the point at the origin', 'world axes'], ['body J_b', 'the hand ✓', 'the hand’s own axes'], ['wanted J', 'the hand ✓', 'world axes ✓']])}
+${P('Try “Arm up” and “Arm flat”: J_b’s column 1 is (1, 0, 2.4) both times (seen from the hand), the world velocity turns from up to left. Only R knows which way the hand faces.')}`);
+    out.push(`${P('With a₁ = θ₁, a₂ = θ₁+θ₂, a₃ = θ₁+θ₂+θ₃, s_k = L_k sin a_k, c_k = L_k cos a_k:')}
+${E('[[−(s1+s2+s3), −(s2+s3), −s3],\n [  c1+c2+c3,    c2+c3,    c3],\n [  1,          1,        1 ]]')}
+${tbl(['route', 'max difference from trig'], [['J_s + Meriam', ok(maxd(Jw, Jt))], ['J_b + rotate', ok(maxd(Jr, Jt))]])}
+${P('Trig works only because the arm is planar with hinges; the twist routes carry over to any 3-D arm.')}
+${P(`det J = ${f(A3.det3(Jw), 4)} — zero when the arm is straight (θ₂ = θ₃ = 0): then no joint can move the hand along the arm.`)}`);
+    out.push(`${tbl(['direction', 'formula'], [['joint speed → hand speed', '𝒱 = J θ̇'], ['hand speed → joint speed', 'θ̇ = J⁻¹ 𝒱 (J⁺ if not square)'], ['hand force → joint torque', 'τ = Jᵀ F (power: τ·θ̇ = F·𝒱)']])}
+${P('Example J = diag(1, 2), wanted 𝒱 = (1, 1): J⁻¹𝒱 = (1, 0.5) ✓ but Jᵀ𝒱 = (1, 2), which gives (1, 4) ✗. Jᵀ = J⁻¹ only for a pure rotation.')}
+${ul(['<b>Square</b> (our arm, task x, z, φ): J⁻¹, exact.', '<b>Fat</b> (more joints): J⁺ = Jᵀ(JJᵀ)⁻¹ picks the smallest θ̇; the rest is the null space (self-motion), extra freedom, not a leak.', '<b>Tall</b> (fewer joints): some 𝒱 cannot be reached; J⁺ gives the least-squares closest one.', 'Jᵀe does appear in “Jacobian-transpose IK”: it points downhill on ½|e|², but needs a small gain and many steps.'])}`);
+    return head(q) + out[St];
+  },
+};
+const scl2 = (v, k) => [v[0] * k, v[1] * k], add2 = (a, b) => [a[0] + b[0], a[1] + b[1]];
+
+/* ---------------------------------------------------------------- 3. IK */
+let ikStart = [0.5, 0.5, -1.0];
+T.ik = {
+  title: 'Inverse kinematics: Newton–Raphson and the log of T',
+  sub: 'Drag the target sliders. Grey ghosts are the iterates; the table shows the error roughly squaring each step near the answer.',
+  legend: [['--grey', 'iterates'], ['--c', 'target pose'], ['--b', 'error per iteration']],
+  controls: [
+    { id: 'tx', label: 'target x', min: -2.4, max: 2.4, step: .05, value: 1.2, fmt: x => (+x).toFixed(2) + ' m' },
+    { id: 'tz', label: 'target z', min: -2.4, max: 2.4, step: .05, value: .9, fmt: x => (+x).toFixed(2) + ' m' },
+    { id: 'tp', label: 'target φ', min: -180, max: 180, value: 30, fmt: x => x + '°' }],
+  buttons: [{ label: 'Start (0.5, 0.5, −1)', onclick: () => { ikStart = [.5, .5, -1]; SL.redraw(); } },
+    { label: 'Start nearly straight (0.1, 0.1, 0.1)', onclick: () => { ikStart = [.1, .1, .1]; SL.redraw(); } },
+    { label: 'Start elbow other way (0.5, −0.5, 1)', onclick: () => { ikStart = [.5, -.5, 1]; SL.redraw(); } }],
+  steps: [
+    ['Newton–Raphson in hand coordinates', 'e = x_goal − fk(q) (wrap the angle), q ← q + J⁻¹ e, until |e| is tiny.'],
+    ['The bugs in my first loop', 'while e < 0.001 (backwards, and on an array), nothing updated inside, no wrap, no iteration cap.'],
+    ['log of a rotation: θ from the trace, ω̂ from R − Rᵀ', 'tr R = 1 + 2 cos θ. Transpose Rodrigues: the symmetric parts cancel in R − Rᵀ, leaving 2 sin θ [ω̂].'],
+    ['log of a pose: undo p = G(θ) v', 'v = G⁻¹(θ) p, or in the plane solve (I − R) q = p for the turning point q.'],
+    ['IKinBody: my log-of-T idea, coded', 'T_bd = T_sb⁻¹ T_sd, V_b = log(T_bd), q ← q + J_b⁺ V_b. A body twist goes with J_b.'],
+  ],
+  draw(Pl) {
+    const xg = [SL.v.tx, SL.v.tz, SL.v.tp * D2R], St = SL.st, r = St === 4 ? A3.ikLog(xg, ikStart) : A3.ikNewton(xg, ikStart);
+    const A = base(Pl, null);
+    A.circle([0, 0], 2.4, '--line', 1, [4, 4]);
+    r.hist.forEach((h, k) => A.arm(A3.points(h.q), { ghost: true }));
+    A.arm(A3.points(r.q), { jc: JC });
+    tri(A, A3.pose(xg), 'goal', '--c', .35);
+    const Pb = Pl.panel(.66, .04, .32, .28, [0, Math.max(6, r.hist.length), -14, 1], false);
+    Pb.series([{ pts: r.hist.map((h, k) => [k, Math.log10(Math.max(h.n, 1e-14))]), cl: '--b', label: 'log₁₀|error|' }], { title: 'iteration →' });
+  },
+  math(St) {
+    const xg = [SL.v.tx, SL.v.tz, SL.v.tp * D2R], rN = A3.ikNewton(xg, ikStart), rL = A3.ikLog(xg, ikStart);
+    const reach = Math.hypot(xg[0], xg[1]) <= 2.4;
+    const table = (r, key) => tbl(['k', 'q', '|error|'], r.hist.slice(0, 10).map((h, k) => [k, v3(h.q, 4), h.n.toExponential(2)]));
+    const out = [];
+    out.push(`${E('def ik(x_goal, q0, tol=1e-10, max_iter=100):\n    q = array(q0, float)\n    for _ in range(max_iter):\n        e = x_goal − fk(q);  e[2] = wrap(e[2])\n        if norm(e) < tol: break\n        q = q + pinv(jacobian(q)) @ e\n    return q')}
+${table(rN)}
+${reach ? '' : WARN('Target outside the 2.4 m reach: there is no solution; the error stops shrinking.')}
+${P('Near the answer the number of correct digits roughly doubles each step (Newton). Far away a step can overshoot; the code limits a step to 0.5 rad near a singularity. From the other elbow guess it lands on the other branch.')}`);
+    out.push(`${E('e = x_goal − fk(q0)\nwhile e < 0.001:                     # backwards, and e is an array\n    q = q0 + pinv(jacobian(q0)) @ e   # q0 and e never change')}
+${ol(['Condition: keep going while the error is <b>big</b>: norm(e) > tol.', 'Inside the loop: update q, then recompute e from the new q.', 'Wrap the angle error: goal 3.1, current −3.1 is a difference of 0.08, not 6.2.', 'Cap the iterations: an unreachable target never converges.', '<span class="m">pinv</span> alone is undefined: np.linalg.pinv.'])}`);
+    const Tq = A3.fkT(rN.hist[0].q), Tbd = A3.mul(A3.invT(Tq), A3.pose(xg)), th = A3.angle(Tbd);
+    out.push(`${P('<b>Rodrigues:</b> R = I + sin θ[ω̂] + (1 − cos θ)[ω̂]². Transpose each term: Iᵀ = I, [ω̂]ᵀ = −[ω̂] (skew), ([ω̂]²)ᵀ = [ω̂]² (symmetric).')}
+${E('R  = I + sinθ[ω̂] + (1−cosθ)[ω̂]²\nRᵀ = I − sinθ[ω̂] + (1−cosθ)[ω̂]²\nR − Rᵀ = 2 sinθ [ω̂]      →  [ω̂] = (R − Rᵀ) / (2 sin θ)\ntr R = 1 + 2 cos θ        →  θ = arccos((tr R − 1)/2)')}
+${P('Special cases: R = I (θ = 0, ω̂ undefined) and tr R = −1 (θ = π, sin θ = 0: use the book’s other formula). Any matrix = symmetric part + skew part; the only skew piece of Rodrigues is sin θ[ω̂].')}
+${P(`In the plane: θ = atan2(R₁₀, R₀₀) (signed, covers θ = π). Live, the goal seen from the start: θ = ${SL.deg(th)}.`)}`);
+    const lg = A3.log(Tbd);
+    out.push(`${P('For T = (R, p) with R ≠ I: θ and [ω̂] from log R, then v = G⁻¹(θ) p with G⁻¹ = I/θ − ½[ω̂] + (1/θ − ½cot(θ/2))[ω̂]². R = I: pure translation, V = (0, p).')}
+${E('def log_planar(T):\n    th = arctan2(R[1,0], R[0,0])\n    if abs(th) < 1e-12: return (0, p[0], p[1])\n    qp = solve(I − R, p)             # the turning point: p = (I − R) q\n    return th * (1, qp[1], −qp[0])   # S·θ, v = −ω × q')}
+${E(`T_bd (goal seen from the start hand): θ = ${SL.deg(lg.th)}\nturning point q = ${lg.q ? v3(lg.q, 3) : '— (pure translation)'}\nV_b = S·θ = ${v3(lg.V, 4)}`)}
+${WARN('The twist is S·θ, not the bare axis S. And v = −ω × q is a cross product, not −ω̂·q.')}`);
+    out.push(`${E('T_sd = pose_to_T(x_goal)\nfor k in range(max_iter):\n    T_bd = inv(fk_T(q)) @ T_sd        # goal seen from the hand\n    Vb   = log_planar(T_bd)\n    if norm(Vb) < tol: break\n    q = q + pinv(jacobian_body(q)) @ Vb')}
+${table(rL)}
+${P(`Both methods end at q = ${v3(rL.q, 4)} vs ${v3(rN.q, 4)} (same branch from the same start). The log version moves the hand along a screw instead of a straight line.`)}
+${ul(['A body twist (measured from the hand) needs <b>J_b</b>, not the world J.', 'Recompute T_sb, T_bd and V_b every pass from the new q.', 'Jᵀ(JJᵀ)⁻¹ is the pseudo-inverse for a fat J; for square J it is J⁻¹; pinv covers both.'])}`);
+    return out[St];
+  },
+};
+
+/* ---------------------------------------------------------------- 4. Mass matrix */
+T.mass = {
+  title: 'The mass matrix M(q): one rod at a time',
+  sub: '𝒢ᵢ is one rod’s own inertia at its own middle; Jᵢ is that middle’s twist; M = Σ Jᵢᵀ𝒢ᵢJᵢ. Then the same M column by column from the RNEA.',
+  legend: [['--d', 'link 1 COM frame'], ['--e', 'link 2'], ['--f', 'link 3'], ['--b', 'torques for q̈ = e_j']],
+  controls: [...qControls([0, 90, 0]), { id: 'li', label: 'link i', min: 1, max: 3, value: 2, fmt: x => 'link ' + x }, { id: 'j', label: 'accelerate joint j', min: 1, max: 3, value: 1, fmt: x => 'e' + sb[x - 1] }],
+  buttons: [{ label: 'Pose (0, 90°, 0)', onclick: () => setQ([0, 90, 0]) }, { label: 'Straight (0, 0, 0)', onclick: () => setQ([0, 0, 0]) }],
+  steps: [
+    ['𝒢ᵢ: how hard one rod is to accelerate', 'diag(I, m, m) at the rod’s centre of mass. Not what the hand feels (that is Λ).'],
+    ['A frame on every link, at its middle', 'M_i = home pose of link i’s COM frame: x = 0.5, 1.4, 2.1. Only there is 𝒢 diagonal and constant.'],
+    ['Jᵢ: the twist of link i’s COM frame', 'Space Jacobian with columns after i set to zero (Js[:, i+1:] = 0), then Ad(T_si⁻¹).'],
+    ['M = Σ Jᵢᵀ 𝒢ᵢ Jᵢ, from kinetic energy', '½θ̇ᵀMθ̇ = Σ ½𝒱ᵢᵀ𝒢ᵢ𝒱ᵢ = Σ (½Iω² + ½m|v|²).'],
+    ['Column by column: RNEA with θ̇ = 0, g = 0, θ̈ = e_j', 'M e_j = column j: the torques that make only joint j accelerate at 1 rad/s².'],
+    ['Reading the numbers', 'Diagonal = own effort, off-diagonal = what the others must push to stay still. Symmetric. Lever-arm checks.'],
+  ],
+  draw(Pl) {
+    const q = qv(), St = SL.st, i = SL.v.li - 1, j = SL.v.j - 1, A = base(Pl, q, { ghost: St === 1 });
+    if (St === 1) A3.Mc.forEach((Mi, k) => tri(A, Mi, 'M' + sb[k], JC[k], .22));
+    if (St !== 1) [0, 1, 2].forEach(k => tri(A, A3.linkPose(q, k), '{' + (k + 1) + '}', JC[k], k === i && St >= 2 && St <= 3 ? .36 : .2));
+    if (St === 2 || St === 3) { const Tl = A3.linkPose(q, i), Ji = A3.jacLink(q, i), V = A3.mv(Ji, [1, 1, 1].map((_, k) => k === j ? 1 : 0));
+      A.arrow(A3.pof(Tl), scl2(R2(A3.Rof(Tl), [V[1], V[2]]), .35), JC[i], 3, 'v of COM ' + (i + 1)); }
+    if (St === 4 || St === 5) { const col = A3.massRNEA(q).map(r => r[j]), pts = A3.points(q);
+      pts.slice(0, 3).forEach((p, k) => { const r = 14 + 10 * Math.min(4, Math.abs(col[k])); A.arc(p, r, 0, Math.sign(col[k]) * 1.6, '--b', 2.5, true, f(col[k], 2)); }); }
+  },
+  math(St) {
+    const q = qv(), i = SL.v.li - 1, j = SL.v.j - 1, ms = A3.massSum(q), Mr = A3.massRNEA(q), out = [];
+    out.push(`${E('G_i = diag(m_i L_i²/12,  m_i,  m_i)      # order (ω, v_x, v_z)')}
+${tbl(['link', 'I = mL²/12', 'm'], A3.m.map((mi, k) => [k + 1, f(A3.I[k], 4), f(mi, 1)]))}
+${P('Spin the rod about its middle: you fight I. Push it in x or z: you fight m. It is a property of that one rod — it knows nothing about other links or the hand.')}
+${WARN('<b>Not “the mass the end effector feels”.</b> That is the task-space Λ = (J M⁻¹ Jᵀ)⁻¹, which includes all links. And a rod about its middle is mL²/<b>12</b>, not /2.')}`);
+    out.push(`${tbl(['link', 'M_i: COM frame at home', 'why there'], A3.comHome.map((c, k) => [k + 1, 'x = ' + f(c, 1), k === 0 ? 'half of L₁' : k === 1 ? 'L₁ + half of L₂' : 'L₁ + L₂ + half of L₃']))}
+${P('Each link is its own rigid body with its own frame at its own middle — not at its tip or the next joint. At the COM 𝒢 is diagonal; at the tip pushing would also spin the rod (parallel axis) and 𝒢 would get off-diagonal terms.')}
+${E('com_home = [L[0]/2, L[0] + L[1]/2, L[0] + L[1] + L[2]/2]\nM_list   = [pose_to_T([c, 0, 0]) for c in com_home]')}`);
+    const Ji = A3.jacLink(q, i), V = A3.mv(Ji, qv().map((_, k) => +(k === j)));
+    out.push(`${E('def jacobian_body_link(q, i):\n    Js = jacobian_space(q)\n    Js[:, i+1:] = 0              # all rows, columns after i: joints after i do not move link i\n    T = I\n    for S, th in zip(S_list[:i+1], q[:i+1]):   # pairs (S1,q1), (S2,q2)… up to joint i\n        T = T @ exp_planar(S, th)\n    return Ad_Planar(inv(T @ M_list[i])) @ Js')}
+${E(mat(Ji, 3, 'J' + sb[i]))}
+${P(`𝒱${sb[i]} = J${sb[i]} θ̇ is the twist of link ${i + 1}’s COM frame: (ω, v) with v the COM’s velocity in the link’s own axes. With only joint ${j + 1} turning: 𝒱 = ${v3(V)}.`)}
+${P('It is the twist (both ω and v), not only the COM velocity: v alone would miss the energy of the rod turning about its own middle.')}`);
+    out.push(`${E('½ 𝒱ᵀ𝒢𝒱 = ½(ω, v_x, v_z)·diag(I, m, m)·(ω, v_x, v_z) = ½Iω² + ½m|v|²\n½ θ̇ᵀMθ̇ = Σᵢ ½ 𝒱ᵢᵀ𝒢ᵢ𝒱ᵢ,  𝒱ᵢ = Jᵢθ̇   →   M = Σᵢ Jᵢᵀ𝒢ᵢJᵢ')}
+${ms.parts.map((Pp, k) => E(mat(Pp, 3, 'J' + sb[k] + 'ᵀ𝒢' + sb[k] + 'J' + sb[k]))).join('')}
+${E(mat(ms.M, 4, 'M'))}
+${P('vs the RNEA columns (next step): ' + ok(maxd(ms.M, Mr)))}`);
+    const col = Mr.map(r => r[j]);
+    out.push(`${E(`M = zeros((3, 3))\nfor j in range(3):\n    e_j = zeros(3); e_j[j] = 1.0\n    M[:, j] = inverse_dynamics(q, zero, e_j, grav=0)\n\nj = ${j}:  e_j = ${v3(qv().map((_, k) => +(k === j)), 0)}  →  column ${v3(col, 4)}`)}
+${P('θ̇ = 0 kills c, grav = 0 kills g, so RNEA returns just M θ̈. A vector with a single 1 picks out one column: M e_j = column j.')}
+${E(mat(Mr, 4, 'M'))}
+${P(`Physically: arm at rest, no gravity, make <b>only</b> joint ${j + 1} accelerate at 1 rad/s². Motor ${j + 1} needs M${sb[j]}${sb[j]} = ${f(col[j], 3)}; the others must push ${col.map((c, k) => k === j ? null : 'τ' + sb[k] + ' = ' + f(c, 3)).filter(Boolean).join(', ')} just so that <i>their</i> joints do not move.`)}`);
+    const M = Mr;
+    out.push(`${E(mat(M, 4, 'M'))}
+${ul([`M₃₃ = I₃ + m₃(L₃/2)² = 0.03 + 0.09 = 0.12 always.`, `Symmetric: M₁₂ − M₂₁ = ${f(M[0][1] - M[1][0], 12)}. The torque at joint 1 from accelerating joint 2 equals the torque at joint 2 from accelerating joint 1.`, `M_ij = torque at joint i from accelerating joint j (index order).`, `At (0, 90°, 0): M₂₂ = 0.08 + 1.5·0.4² + 0.03 + 1·1.1² = 1.56, and M₁₂ = M₂₂ too: links 2–3 stand at 90° to link 1, so L₁ adds no lever (the cos θ₂ term is zero). The straight-arm lever picture only holds when the arm is straight.`])}
+${P(`det M = ${f(A3.det3(M), 4)} > 0 at every pose: kinetic energy is positive, so M can always be inverted.`)}`);
+    return head(q) + out[St];
+  },
+};
+
+/* ---------------------------------------------------------------- 5. velocity products and gravity */
+T.cg = {
+  title: 'Velocity products c(q, q̇) and gravity g(q)',
+  sub: 'Why J̇ alone misses about 0.2 N·m, the two places a velocity product comes from, and gravity as an upward push sent to the joints.',
+  legend: [['--d', 'link 1'], ['--e', 'link 2'], ['--f', 'link 3'], ['--b', 'm ω×v (frame turning)'], ['--c', 'upward m g at each COM']],
+  controls: [...qControls([20, 60, -40]), ...wControls()],
+  buttons: [{ label: 'Spin only joint 1 (2 rad/s)', onclick: () => { [2, 0, 0].forEach((x, k) => SL.setControl('w' + (k + 1), x)); SL.redraw(); } },
+    { label: 'Arm horizontal (0, 0, 0)', onclick: () => setQ([0, 0, 0]) }],
+  steps: [
+    ['twist → twist rate → wrench → torque', '𝒱 = Jθ̇ ✓, 𝒱̇ = Jθ̈ + J̇θ̇ ✓, F = 𝒢𝒱̇ − ad_𝒱ᵀ𝒢𝒱 (one extra piece), τ = Σ JᵢᵀFᵢ.'],
+    ['J̇ alone is not enough', 'Drop −ad_𝒱ᵀ𝒢𝒱 and the check fails by a few tenths of a N·m: the centripetal part.'],
+    ['Two sources, two brackets', 'Kinematic: ad_𝒱 A θ̇ inside J̇θ̇. Dynamic: −ad_𝒱ᵀ𝒢𝒱, the momentum turning with the frame.'],
+    ['Sort τ: what multiplies θ̈ is M, the rest is c', 'Substitute 𝒱 = Jθ̇ and 𝒱̇ = Jθ̈ + J̇θ̇ and group the terms.'],
+    ['Gravity, link by link', 'Hold each rod with an upward m g at its COM, write it in the rod’s axes (Rᵀ), send it to the joints with Jᵢᵀ.'],
+    ['Which joints feel which link', 'Jᵢ has zeros after column i: link i loads joints 1…i. Rows (Jacobians) or columns (RNEA): same sum.'],
+  ],
+  draw(Pl) {
+    const q = qv(), qd = qdv(), St = SL.st, A = base(Pl, q), cr = A3.corJ(q, qd), gr = A3.gravJ(q);
+    [0, 1, 2].forEach(k => { const Tl = A3.linkPose(q, k), R = A3.Rof(Tl), p = A3.pof(Tl);
+      if (St >= 1 && St <= 3) { const ft = cr.parts[k].Ftu; A.arrow(p, scl2(R2(R, [ft[1], ft[2]]), .08), '--b', 3, St === 1 ? null : 'mω×v'); }
+      if (St === 0) { const V = cr.parts[k].V; A.arrow(p, scl2(R2(R, [V[1], V[2]]), .2), JC[k], 2.5, 'v' + sb[k]); }
+      if (St >= 4) A.arrow(p, [0, A3.m[k] * A3.g0 * .03], '--c', 3, 'm' + sb[k] + 'g'); });
+  },
+  math(St) {
+    const q = qv(), qd = qdv(), cJ = A3.corJ(q, qd), c0 = A3.corJ(q, qd, true), cR = A3.cRNEA(q, qd), gJ = A3.gravJ(q), gR = A3.gRNEA(q), out = [];
+    out.push(`${ol(['<b>𝒱 = J θ̇</b> — true, with each link’s own Jᵢ.', '<b>𝒱̇ = J θ̈ + J̇ θ̇</b> — true: the product rule, the complete twist rate.', '<b>F = 𝒢 𝒱̇</b> — almost: only if the link does not rotate. In general <b>F = 𝒢𝒱̇ − ad_𝒱ᵀ 𝒢 𝒱</b>.', '<b>τ = Σ Jᵢᵀ Fᵢ</b>.'])}
+${P('A link turning at a steady rate has 𝒱̇ = 0 in its own frame, yet it clearly needs a force to keep its mass on a circle: that is the extra piece.')}
+${tbl(['link', '𝒱ᵢ = Jᵢθ̇', 'J̇ᵢθ̇'], cJ.parts.map((p, k) => [k + 1, v3(p.V), v3(p.Vd)]))}`);
+    out.push(`${E('for i in range(3):\n    Ji   = jacobian_body_link(q, i)\n    Jdot = (J(q + h·qd) − J(q − h·qd)) / (2h)    # J changes only because q moves along qd\n    V    = Ji @ qd;   Vdot = Jdot @ qd          # θ̈ = 0\n    F    = G @ Vdot − ad_planar(V).T @ G @ V\n    c   += Ji.T @ F')}
+${tbl(['', 'τ₁', 'τ₂', 'τ₃'], [['J̇ only (no ad term)', ...c0.c.map(x => f(x, 4))], ['J̇ + ad term', ...cJ.c.map(x => f(x, 4))], ['RNEA (θ̈ = 0, g = 0)', ...cR.map(x => f(x, 4))]])}
+${P('J̇-only misses ' + f(Math.max(...A3.sub(c0.c, cR).map(Math.abs)), 3) + ' N·m here. J̇ + ad: ' + ok(maxd([cJ.c], [cR])) + ' (finite differences, h = 1e-6).')}
+${WARN('Bugs I had: ad_planar(V.T) (transpose of a 1-D array does nothing — it is ad_planar(V).T), and G @ Vdot as the last factor (it is G @ V: the momentum).')}`);
+    out.push(`${tbl(['', 'where it sits', 'the bracket in it', 'what it is'], [['1. kinematic', 'inside 𝒱̇ = Jθ̈ + J̇θ̇', 'ad_𝒱 A θ̇ (RNEA forward pass)', 'each joint axis is carried around by the joints before it'], ['2. dynamic', '−ad_𝒱ᵀ 𝒢 𝒱', 'ad_𝒱ᵀ on the momentum', 'the momentum changes direction because the frame turns']])}
+${P('Newton: force = rate of change of momentum, seen from a frame that does not move. Momentum written in the link’s own frame is 𝒢𝒱; the frame turns with the link, so the momentum’s direction changes even when its numbers do not:')}
+${E('F = d/dt(𝒢𝒱) = 𝒢𝒱̇ − ad_𝒱ᵀ 𝒢 𝒱\n             = component change + frame turning under the momentum')}
+${P('Planar check, 𝒱 = (ω, v_x, v_z), 𝒢 = diag(I, m, m): −ad_𝒱ᵀ𝒢𝒱 = (0, −mω v_z, mω v_x) = (0, m ω×v). The rotational part is 0 because ω × Iω = 0 in the plane. Same family as Euler τ = Iω̇ + ω×Iω and f = m(v̇ + ω×v).')}`);
+    out.push(`${E('F = 𝒢(Jθ̈ + J̇θ̇) − ad_𝒱ᵀ𝒢𝒱 = 𝒢Jθ̈ + (𝒢J̇θ̇ − ad_𝒱ᵀ𝒢𝒱)\n\nτ = (Σ Jᵢᵀ𝒢ᵢJᵢ) θ̈  +  Σ Jᵢᵀ(𝒢ᵢJ̇ᵢθ̇ − ad_𝒱ᵢᵀ𝒢ᵢ𝒱ᵢ)  +  g\n  =      M θ̈       +            c(θ, θ̇)            +  g')}
+${P('The velocity-product term is everything left when θ̈ = 0 (and gravity off). J̇θ̇ and ad_𝒱 each carry one θ̇, so every piece is θ̇ times θ̇ — hence “velocity products”.')}
+${P('Other routes to the same c: Lagrange c = Ṁθ̇ − ½∂(θ̇ᵀMθ̇)/∂θ (from M alone), and the cleanest one, RNEA(θ, θ̇, 0) with gravity off.')}`);
+    out.push(`${E('for i in range(3):\n    R      = link_pose(q, i)[:2, :2]      # link i’s rotation in the world\n    f_body = R.T @ (0, m_i g)               # the upward holding force, in link axes\n    F      = (0, f_body)                    # no moment: it acts at the COM\n    tau   += jacobian_body_link(q, i).T @ F')}
+${tbl(['link', 'f in link axes', 'its torques'], gJ.parts.map((p, k) => [k + 1, v3(p.fb, 2), v3(p.t, 3)]))}
+${E(`g(q) = ${v3(gJ.g, 4)}\nRNEA(q, 0, 0) = ${v3(gR, 4)}`)}
+${ok(maxd([gJ.g], [gR]))}
+${P('Rᵀ because Jᵢ is a body Jacobian: it wants the wrench in link i’s own axes, and “up” is a different direction in each tilted link. The RNEA gets the same result by pretending the base accelerates up at g. Hand check at (0,0,0): τ₃ = 1·9.81·0.3 = 2.94 N·m.')}`);
+    out.push(`${tbl(['', 'joint 1', 'joint 2', 'joint 3'], [['link 1 needs F₁', '✓', '–', '–'], ['link 2 needs F₂', '✓', '✓', '–'], ['link 3 needs F₃', '✓', '✓', '✓']])}
+${ul(['τ₁ carries the whole arm, τ₂ links 2 and 3, τ₃ link 3 only — for M, c and g alike.', '<b>Jacobian way</b> (what I coded for M and c): go along the <b>rows</b>: each link’s Fᵢ, spread with Jᵢᵀ.', '<b>RNEA way</b>: go down the <b>columns</b> from the hand: joint 3 carries F₃; joint 2 carries F₂ + what joint 3 passes down; joint 1 carries F₁ + what joint 2 passes down. That is Fᵢ = (own) + Adᵀ Fᵢ₊₁.'])}
+${P('Both use each link’s <b>own</b> twist, not the end effector’s.')}`);
+    return head(q) + out[St];
+  },
+};
+
+/* ---------------------------------------------------------------- 6. RNEA */
+T.rnea = {
+  title: 'Inverse dynamics: the RNEA of the lab, coded',
+  sub: 'Forward pass base → hand (T, 𝒱, 𝒱̇ of each link in its own COM frame), backward pass hand → base (wrenches, torques).',
+  legend: [['--d', 'link 1'], ['--e', 'link 2'], ['--f', 'link 3'], ['--b', 'force each joint passes (world)'], ['--a', 'COM velocity']],
+  controls: [...qControls([30, 45, -60]), ...wControls([1, -1, .5]), { id: 'k', label: 'θ̈ = k·(1, −2, 3)', min: -2, max: 2, step: .1, value: .5, fmt: x => (+x).toFixed(1) }, { id: 'li', label: 'link i', min: 1, max: 3, value: 2, fmt: x => 'link ' + x }],
+  steps: [
+    ['Data computed once', 'A_i = Ad(M_i⁻¹)S_i, M_{i,i−1} = M_i⁻¹M_{i−1}, M_tip, 𝒢_i. All constant: the frames sit at each COM.'],
+    ['T_{i,i−1} = e^{−[A_i]θ_i} M_{i,i−1}', 'The parent seen from link i. Depends only on joint i. Why −θ: turning your head moves the room the other way.'],
+    ['𝒱_i and 𝒱̇_i', 'Parent’s motion rewritten in frame i (Ad) plus joint i’s own spin/acceleration; the bracket uses the current 𝒱_i.'],
+    ['Backward pass: T_next and Adᵀ', 'F_{i+1} lives in frame i+1; Adᵀ(T_{i+1,i}) rewrites it in frame i. Twists go up with Ad, wrenches come down with Adᵀ.'],
+    ['Free body of link i: F_i = passed on + own need', 'F_i − AdᵀF_{i+1} = 𝒢𝒱̇ − ad_𝒱ᵀ𝒢𝒱. Then τ_i = A_iᵀF_i.'],
+    ['Why it is called recursive, and the check', 'Each link uses its neighbour’s answer (a recurrence), written as two loops. Same τ as Σ JᵢᵀFᵢ and as mr.js.'],
+  ],
+  draw(Pl) {
+    const q = qv(), qd = qdv(), qdd = [1, -2, 3].map(x => x * SL.v.k), St = SL.st, i = SL.v.li - 1, A = base(Pl, q), r = A3.rnea(q, qd, qdd, { trace: true }), pts = A3.points(q);
+    [0, 1, 2].forEach(k => { const Tl = A3.linkPose(q, k), R = A3.Rof(Tl), p = A3.pof(Tl); tri(A, Tl, '{' + (k + 1) + '}', JC[k], k === i ? .32 : .18);
+      if (St === 2) A.arrow(p, scl2(R2(R, [r.V[k][1], r.V[k][2]]), .25), '--a', 2.5, '𝒱' + sb[k]);
+      if (St >= 3) A.arrow(pts[k], scl2(R2(R, [r.F[k][1], r.F[k][2]]), .025), '--b', 3, 'F' + sb[k]); });
+    if (St === 1) { const Tp = i ? A3.linkPose(q, i - 1) : A3.eye(3); A.line(A3.pof(A3.linkPose(q, i)), A3.pof(Tp), '--b', 2, [5, 3]); A.dot(pts[i], 9, JC[i], true); }
+  },
+  math(St) {
+    const q = qv(), qd = qdv(), qdd = [1, -2, 3].map(x => x * SL.v.k), i = SL.v.li - 1, r = A3.rnea(q, qd, qdd, { trace: true }), out = [];
+    out.push(`${E('M_prev = [I] + M_list[:-1]                         # M_0 = I, M_1, M_2\nM_rel  = [inv(M_list[i]) @ M_prev[i] for i in range(3)]\nM_tip  = inv(pose_to_T([L.sum(), 0, 0])) @ M_list[2]   # hand seen from link 3 (= M_43)\nA_list = [Ad_Planar(inv(M_list[i])) @ S_list[i] for i in range(3)]\nG_list = [diag(m_i L_i²/12, m_i, m_i)]')}
+${tbl(['i', 'A_i', 'M_{i,i−1}: shift', 'meaning'], [0, 1, 2].map(k => [k + 1, v3(A3.A[k], 2), f(A3.Mrel[k][0][2], 2), k ? `link ${k}’s middle is ${f(-A3.Mrel[k][0][2], 1)} m behind link ${k + 1}’s middle` : 'the base is 0.5 m behind link 1’s middle']))}
+${P('A_i = (1, 0, L_i/2): seen from its own middle, every joint sits L/2 behind. Constant, because joint i is bolted to link i. M_{i,i−1} = T_{i,s}T_{s,i−1} = M_i⁻¹M_{i−1}: the inner s cancels; inverting swaps the subscripts.')}
+${P('Why COM frames: 𝒢 is diagonal and never changes there; A_i is constant there; and twists can only be added when they are written in the same frame.')}
+${WARN('Bugs I had: posToConfig row 2 as (c, s); np.linalg.inverse (it is inv); missing @; overwriting S_i inside a loop instead of keeping A_list; F_tip = 0 (an int has no .copy(): use zeros(3)); grav as a global, so grav=0 could not be passed.')}`);
+    const Ti = r.T[i];
+    out.push(`${E(`T = exp_planar(A, −q[i]) @ M_rel[i]      # e^{[A](−θ)}: exp_planar expects ω = +1, so flip the angle\n\nT_{${i + 1},${i}} =\n${mat(Ti, 3)}`)}
+${ul(['M_{i,i−1}: the parent’s pose seen from link i <b>at home</b>.', 'Joint i turns link i by +θ relative to the parent. Standing on link i looking back, the parent seems to swing by <b>−θ</b> about the same joint (head turns left, room appears to turn right).', 'Left-multiplication applies a motion described in the left frame (frame i), and A_i is joint i written in frame i.', 'Joint i does not move the parent in the world — right. T_{i,i−1} is the <b>relative</b> pose; joints 1…i−1 move both links together and cancel out of it.'])}
+${P('Each step needs only its own joint and one exponential; it never computes where a link is in the world.')}`);
+    out.push(`${E('V  = Ad_Planar(T) @ V  + A * qd[i]                              # V is now V_i\nVd = Ad_Planar(T) @ Vd + ad_planar(V) @ A * qd[i] + A * qdd[i]  # right-hand Vd is still the parent’s')}
+${tbl(['i', '𝒱_i', '𝒱̇_i (includes +g up)'], [0, 1, 2].map(k => [k + 1, v3(r.V[k], 3), v3(r.Vd[k], 3)]))}
+${ul(['Start: 𝒱₀ = 0, 𝒱̇₀ = (0, 0, +9.81) — the base pretends to accelerate up, so every link needs its weight’s worth of push.', 'Not absolute poses: real motion relative to the ground, <b>written in the link’s own frame</b>.', 'ad_{𝒱_i}A_iθ̇_i uses the <b>current</b> 𝒱_i (just overwritten). Because ad_A A = 0 it equals ad of the parent’s twist moved into frame i: the parent carrying joint i’s axis around.', 'Line order matters: V first, then Vd.'])}`);
+    out.push(`${E('F = F_tip.copy()                # what the hand pushes on the world\nT_next = M_tip                  # T_{4,3}\nfor i in reversed(range(3)):\n    F = Ad_Planar(T_next).T @ F + G @ Vd − ad_planar(V).T @ G @ V\n    tau[i] = A_list[i] @ F      # 1-D arrays: A @ F is already Aᵀ F\n    T_next = T_list[i]')}
+${ul(['T_next = T_{i+1,i}: link i’s frame seen from link i+1 (stored in the forward pass). For link 3 it is M_tip: the hand has no joint after it.', 'Adᵀ(T_next) brings F_{i+1} from frame i+1 into frame i: the force is re-expressed in the new axes, and its moment is re-measured about the new origin (m + r × f, the lever).', 'Twists go up with Ad, wrenches come down with Adᵀ: that keeps power F·𝒱 the same in both frames.'])}`);
+    out.push(`${P('Two wrenches act on link i: F_i from the parent through joint i (unknown) and −AdᵀF_{i+1} from the child (Newton’s third law). Net = the body’s own need:')}
+${E('F_i − AdᵀF_{i+1} = 𝒢𝒱̇ − ad_𝒱ᵀ𝒢𝒱\nF_i = AdᵀF_{i+1}  +  (𝒢𝒱̇ − ad_𝒱ᵀ𝒢𝒱)\n      passed on       own need (Newton for one body, gravity included)')}
+${tbl(['i', 'passed on', 'own need', 'F_i', 'τ_i = A_i·F_i'], [0, 1, 2].map(k => [k + 1, v3(r.passed[k], 2), v3(r.own[k], 2), v3(r.F[k], 2), f(r.tau[k], 3)]))}
+${P('τ_i = A_iᵀF_i: the motor supplies only the part along its own axis (power τθ̇ = F·Aθ̇); the bearings take the rest.')}`);
+    const ms = A3.massRNEA(q), viaParts = A3.add(A3.add(A3.mv(ms, qdd), A3.cRNEA(q, qd)), A3.gRNEA(q));
+    out.push(`${ul(['<b>Recursive</b> = a recurrence relation: 𝒱_i from 𝒱_{i−1}, F_i from F_{i+1} (like n! = n·(n−1)!). Written as two loops, not a function calling itself.', 'No M, no derivatives, no finite differences: exact, and linear in the number of joints.'])}
+${E(`RNEA(θ, θ̇, θ̈)        = ${v3(r.tau, 6)}\nM θ̈ + c + g (Σ parts) = ${v3(viaParts, 6)}`)}
+${ok(maxd([r.tau], [viaParts]))}
+${tbl(['call', 'gives'], [['rnea(q, qd, qdd)', 'τ'], ['rnea(q, 0, 0)', 'g(q)'], ['rnea(q, qd, 0, grav=0)', 'c(q, q̇)'], ['rnea(q, 0, e_j, grav=0)', 'column j of M']])}`);
+    return head(q) + out[St];
+  },
+};
+
+/* ---------------------------------------------------------------- 7. forward dynamics and simulation */
+let fdS = null;
+const fdReset = () => { const q0 = [.3, .2, -.1].map(x => x); fdS = { a: { q: q0.slice(), qd: [0, 0, 0] }, b: { q: q0.slice(), qd: [0, 0, 0] }, t: 0, E0: A3.energy(q0, [0, 0, 0]).E, ea: [], eb: [] }; };
+fdReset();
+T.fd = {
+  title: 'Forward dynamics and your own simulator',
+  sub: 'θ̈ = M⁻¹(τ − c − g) from n + 1 RNEA calls, then integrate. Press Play: the same falling arm with semi-implicit and with explicit Euler; watch the energy.',
+  legend: [['--c', 'semi-implicit Euler'], ['--bad', 'explicit Euler'], ['--b', 'energy drift']],
+  controls: [...qControls([30, 45, -60]), ...wControls([0, 0, 0]), { id: 'dt', label: 'dt', min: 1, max: 20, value: 5, fmt: x => x + ' ms' }],
+  play: { tick(dt) { const h = SL.v.dt / 1000, nst = Math.max(1, Math.round(dt / h));
+    for (let s = 0; s < nst; s++) {
+      const A = fdS.a, B = fdS.b, z = [0, 0, 0];
+      const qa = A3.fd(A.q, A.qd, z); A.qd = A3.add(A.qd, A3.scl(qa, h)); A.q = A3.add(A.q, A3.scl(A.qd, h));
+      const qb = A3.fd(B.q, B.qd, z); B.q = A3.add(B.q, A3.scl(B.qd, h)); B.qd = A3.add(B.qd, A3.scl(qb, h));
+      fdS.t += h;
+    }
+    fdS.ea.push([fdS.t, A3.energy(fdS.a.q, fdS.a.qd).E - fdS.E0]); fdS.eb.push([fdS.t, A3.energy(fdS.b.q, fdS.b.qd).E - fdS.E0]);
+    if (fdS.t > 20) SL.stopPlay(); } },
+  reset: fdReset,
+  steps: [
+    ['The opposite question', 'Inverse: θ, θ̇, θ̈ → τ. Forward: θ, θ̇, τ → θ̈. Solve τ = Mθ̈ + c + g for θ̈.'],
+    ['M: switch everything off except inertia', 'θ̇ = 0, grav = 0, θ̈ = e_j → column j. Three calls.'],
+    ['c + g in one call', 'θ̈ = 0 kills the inertia term: RNEA(θ, θ̇, 0) = c + g (+ tip force terms).'],
+    ['Solve M θ̈ = τ − h', 'np.linalg.solve: faster and more accurate than inv(M) @ …'],
+    ['Acceleration → velocity → position', 'θ̇ += θ̈ dt, then θ += θ̇ dt. Press Play.'],
+    ['The order of the two updates matters', 'Semi-implicit (velocity first) keeps the energy near constant; explicit Euler pumps energy in. Try dt = 20 ms.'],
+  ],
+  draw(Pl) {
+    const St = SL.st;
+    if (St < 4) { const q = qv(), A = base(Pl, q), qdd = A3.fd(q, qdv(), [0, 0, 0]);
+      A3.points(q).slice(0, 3).forEach((p, k) => A.arc(p, 16 + 3 * Math.min(6, Math.abs(qdd[k])), 0, Math.sign(qdd[k]) * 1.4, '--b', 2.5, true, 'θ̈' + sb[k] + '=' + f(qdd[k], 1)));
+      return; }
+    const A = Pl.panel(0, 0, 1, .66, BOUNDS); A.grid(.5); A.axes();
+    A.arm(A3.points(fdS.b.q), { col: '--bad', jc: ['--bad', '--bad', '--bad'] }); A.arm(A3.points(fdS.a.q), { col: '--c', jc: JC });
+    A.text([-2.4, 2.3], 't = ' + f(fdS.t, 2) + ' s', '--muted');
+    const all = fdS.ea.concat(fdS.eb).map(p => Math.abs(p[1])), ym = Math.max(.05, ...all);
+    const Pn = Pl.panel(.02, .68, .96, .3, [0, Math.max(5, fdS.t), -ym, ym], false);
+    Pn.series([{ pts: fdS.ea, cl: '--c', label: 'E − E₀ semi-implicit' }, { pts: fdS.eb, cl: '--bad', label: 'E − E₀ explicit' }], { title: 'energy drift (J), τ = 0, no friction', yl: '±' + f(ym, 2) + ' J' });
+  },
+  math(St) {
+    const q = qv(), qd = qdv(), z = [0, 0, 0], M = A3.massRNEA(q), h = A3.rnea(q, qd, z), qdd = A3.fd(q, qd, z), out = [];
+    out.push(`${E('θ̈ = M(θ)⁻¹ (τ − c(θ, θ̇) − g(θ))')}
+${P('Everything needed already exists: the RNEA gives M (column by column) and c + g. Here τ = 0, so the arm falls: θ̈ = ' + v3(qdd, 3) + ' rad/s².')}
+${P('Self-check: take any θ̈, compute τ = inverse_dynamics(θ, θ̇, θ̈), then forward_dynamics(θ, θ̇, τ) must give back θ̈.')}`);
+    out.push(`${E('def inverse_dynamics(q, qd, qdd, grav=9.81):    # grav must be an ARGUMENT\n    ...\nM = column_stack([inverse_dynamics(q, 0, e_j, grav=0) for e_j in eye(3)])')}
+${E(mat(M, 4, 'M'))}
+${WARN('“TypeError: unexpected keyword argument grav” — the def line still had (q, qd, qdd) and grav was a global. Put it back as an argument with a default; the check still calls inverse_dynamics(q, qd, qdd).')}`);
+    out.push(`${E(`h = inverse_dynamics(q, qd, zeros(3))     # θ̈ = 0, gravity on  →  c + g\nh = ${v3(h, 4)}`)}
+${tbl(['call', 'switched off', 'what is left'], [['RNEA(q, qd, 0)', 'inertia (θ̈ = 0)', 'c + g'], ['RNEA(q, 0, e_j, grav=0)', 'velocity and gravity', 'M e_j = column j']])}`);
+    out.push(`${E('return np.linalg.solve(M, tau − h)')}
+${E(`θ̈ = ${v3(qdd, 4)}\ncheck: M θ̈ + h = ${v3(A3.add(A3.mv(M, qdd), h), 6)}  (= τ = 0)`)}`);
+    out.push(`${E('for _ in range(int(T/dt)):\n    qdd = forward_dynamics(q, qd, zeros(3))\n    qd  = qd + dt * qdd        # velocity first …\n    q   = q  + dt * qd         # … then position with the NEW velocity')}
+${P('This is a simulator: MuJoCo’s mj_step does the same inside (with RK4 here). Cell 5b compares yours to MuJoCo after 0.5 s; a falling triple pendulum is chaotic, so small integrator differences grow — that is why the tolerance is 1e-2.')}`);
+    out.push(`${P('<b>Semi-implicit Euler</b> uses the new velocity for the position: energy stays near E₀. <b>Explicit Euler</b> uses the old velocity: it slowly adds energy, so a pendulum swings higher and higher.')}
+${P(`Live: E − E₀ = ${fdS.ea.length ? f(fdS.ea[fdS.ea.length - 1][1], 3) : '—'} J (semi-implicit), ${fdS.eb.length ? f(fdS.eb[fdS.eb.length - 1][1], 3) : '—'} J (explicit) at t = ${f(fdS.t, 2)} s.`)}
+${P('Test any simulator this way: with τ = 0 and no friction, E = ½θ̇ᵀMθ̇ + potential must stay constant. If it creeps up, dt is too large or the update order is wrong.')}`);
+    return (St < 4 ? head(q) : '') + out[St];
+  },
+};
+
+/* ---------------------------------------------------------------- 8. control */
+let cS = null;
+const cReset = () => { cS = { q: [.5, .5, -1], qd: [0, 0, 0], t: 0, err: [], path: [] }; };
+cReset();
+const MODES = { 0: 'zero', 1: 'a', 2: 'b', 3: 'c', 4: 'd', 5: 'd', 6: 'c' };
+T.ctrl = {
+  title: 'Control: (a) gravity, (b) PD + g, (c) computed torque, (d) OSC',
+  sub: 'Each step selects a controller; press Play. The hand should follow the green circle. The bottom plot is the hand error.',
+  legend: [['--c', 'desired circle / target'], ['--b', 'hand path'], ['--bad', 'hand error']],
+  controls: [{ id: 'kp', label: 'K_p', min: 1, max: 400, value: 100, fmt: x => x }, { id: 'kd', label: 'K_d', min: 0, max: 60, value: 20, fmt: x => x }],
+  onStep: () => { cReset(); },
+  play: { tick(dt) { const h = .002, nst = Math.max(1, Math.round(dt / h)), mode = MODES[SL.st];
+    for (let s = 0; s < nst; s++) {
+      const tau = A3.controller(mode, cS.t, cS.q, cS.qd, SL.v.kp, SL.v.kd), qdd = A3.fd(cS.q, cS.qd, tau);
+      cS.qd = A3.add(cS.qd, A3.scl(qdd, h)); cS.q = A3.add(cS.q, A3.scl(cS.qd, h)); cS.t += h;
+    }
+    const x = A3.fk(cS.q), d = A3.desired(cS.t).x; cS.err.push([cS.t, Math.hypot(x[0] - d[0], x[1] - d[1])]); cS.path.push([x[0], x[1]]);
+    if (cS.path.length > 900) cS.path.shift();
+    if (cS.t > 25) SL.stopPlay(); } },
+  reset: cReset,
+  steps: [
+    ['No torque: the arm falls', 'The baseline. Nothing holds it up.'],
+    ['(a) Gravity compensation: τ = g(q)', 'Motors cancel the weight: the arm floats where it is, and does not come back if pushed.'],
+    ['(b) Joint PD + gravity', 'Spring and damper on joint errors, plus g. q_d from IK, q̇_d = J⁻¹ẋ_d. Lags about 1.5 cm.'],
+    ['(c) Computed torque', 'θ̈_cmd = θ̈_d + K_d ė + K_p e, τ = RNEA(θ, θ̇, θ̈_cmd). The error obeys ë + K_dė + K_pe = 0.'],
+    ['(d) Operational space (OSC)', 'The loop in hand coordinates, no IK: F = Λẍ_cmd + μ + p, τ = JᵀF.'],
+    ['Where Λ, μ, p come from', 'Substitute τ = JᵀF and θ̈ = J⁻¹(ẍ − J̇θ̇) into τ = Mθ̈ + c + g and group the terms.'],
+    ['Results side by side', 'Same 12 s test as in MuJoCo, and things to try.'],
+  ],
+  draw(Pl) {
+    const A = Pl.panel(0, 0, 1, .7, BOUNDS); A.grid(.5); A.axes();
+    const circ = []; for (let k = 0; k <= 64; k++) { const a = k / 64 * 2 * Math.PI; circ.push([1.4 + .4 * Math.cos(a), .3 + .4 * Math.sin(a)]); }
+    if (SL.st >= 2) { A.poly(circ, '--c', 2, [5, 3]); const d = A3.desired(cS.t).x; A.dot([d[0], d[1]], 6, '--c'); }
+    A.poly(cS.path, '--b', 1.5); A.arm(A3.points(cS.q), { jc: JC });
+    A.text([-2.4, 2.3], 'mode ' + MODES[SL.st] + '   t = ' + f(cS.t, 1) + ' s', '--muted');
+    const ym = Math.max(.02, ...cS.err.map(p => p[1]));
+    const Pn = Pl.panel(.02, .72, .96, .26, [0, Math.max(12, cS.t), 0, ym], false);
+    Pn.series([{ pts: cS.err, cl: '--bad', label: 'hand error |x − x_d| (m)' }], { title: 'error vs time', yl: 'max ' + f(ym, 3) + ' m' });
+  },
+  math(St) {
+    const h2 = cS.err.slice(Math.floor(cS.err.length / 2)), mean = h2.length ? h2.reduce((s, p) => s + p[1], 0) / h2.length : NaN;
+    const live = cS.err.length ? `<p class="cg">running: t = ${f(cS.t, 1)} s, mean error over the last half ${f(mean * 1000, 2)} mm</p>` : '<p class="cg">Press Play.</p>';
+    const out = [];
+    out.push(`${E('def controller(t, q, qd):\n    return zeros(3)')}${P('Gravity pulls the arm down and nothing resists. Every controller below starts by cancelling this.')}`);
+    out.push(`${E('g_q = inverse_dynamics(q, zeros(3), zeros(3))   # RNEA with θ̇ = 0, θ̈ = 0: gravity only\nreturn g_q')}
+${P('Net force zero → the arm stays exactly where it started (in MuJoCo: q = (0.5, 0.5, −1.0) after 12 s). There is no spring: nudge it and it drifts.')}`);
+    out.push(`${E('x_d, xd_d, _ = desired(t)\nq_d  = ik(x_d, q)                         # warm start from the current q\nqd_d = solve(jacobian(q_d), xd_d)         # θ̇ = J⁻¹ ẋ\ne, ed = wrap(q_d − q), qd_d − qd\nreturn Kp @ e + Kd @ ed + g_q')}
+${ul(['Kp e: spring pulling each joint toward q_d.', 'Kd ė: shock absorber, stops overshoot.', '+ g: so the spring does not have to hold the weight (remove it: the hand sags).', 'It still lags (~1.5 cm): PD does not know M θ̈ + c; it has to let an error build up to produce that torque.'])}`);
+    out.push(`${E('qdd_d   = solve(J_d, xdd_d − Jdot_qd)       # ẍ = Jθ̈ + J̇θ̇  →  θ̈ = J⁻¹(ẍ − J̇θ̇)\nqdd_cmd = qdd_d + Kd @ ed + Kp @ e\nreturn inverse_dynamics(q, qd, qdd_cmd)     # = M θ̈_cmd + c + g')}
+${P('With an exact model the arm really accelerates at θ̈_cmd, so e = q_d − q obeys ë + K_d ė + K_p e = 0: a damped spring, the same at every joint and pose. K_p = 100, K_d = 20 = 2√K_p: critically damped. Error falls from ~1.5 cm to below 0.1 mm.')}
+${P('Try: drop θ̈_d (error returns); small gains K_p = K_d = 4 still track; in (b) they fail.')}`);
+    out.push(`${E('x = fk(q);  J = jacobian(q);  xd = J @ qd\ne = x_d − x (wrap φ);  ed = xd_d − xd\nxdd_cmd = xdd_d + Kd @ ed + Kp @ e\nM, c, g from the RNEA;  Jdot_qd by finite difference\nLam = Jinv.T @ M @ Jinv;  mu = Jinv.T @ c − Lam @ Jdot_qd;  p = Jinv.T @ g\nreturn J.T @ (Lam @ xdd_cmd + mu + p)')}
+${ul(['No IK: nothing can jump to the other elbow branch.', 'Gains are physical: a spring on the hand. K_p = diag(400, 50, 100) would be stiff in x, soft in z (impedance, page 147).', 'Breaks at singularities: inv(J) blows up for a straight arm (move the circle centre out to ~2.2).', 'Jᵀ is right here: it maps a force, not a velocity.'])}`);
+    out.push(`${E('1. τ = M θ̈ + c + g\n2. τ = Jᵀ F              →  F = J⁻ᵀ τ\n3. ẍ = J θ̈ + J̇ θ̇        →  θ̈ = J⁻¹(ẍ − J̇θ̇)\n4. F = J⁻ᵀ[ M J⁻¹(ẍ − J̇θ̇) + c + g ]\n     = (J⁻ᵀMJ⁻¹) ẍ  +  (J⁻ᵀc − J⁻ᵀMJ⁻¹ J̇θ̇)  +  J⁻ᵀg\n     =     Λ ẍ      +              μ          +    p')}
+${ul(['<b>Λ</b>: everything multiplying ẍ — the mass the hand feels.', '<b>μ</b>: everything quadratic in velocity: joint Coriolis seen at the hand, minus the part of ẍ that J̇θ̇ gives for free.', '<b>p</b>: gravity seen at the hand.', 'J⁻ᵀ moves a joint torque to a hand force; J⁻¹ moves a hand motion to joint motion; Λ needs both. Non-square J: Λ = (J M⁻¹ Jᵀ)⁻¹ — the same matrix when J is square.'])}`);
+    out.push(`${tbl(['controller', 'mean hand error (12 s, MuJoCo)', 'knows'], [['zero', 'falls', 'nothing'], ['(a) g(q)', '~1 m (floats, ignores circle)', 'gravity'], ['(b) PD + g', '1.5 cm', 'gravity'], ['(c) computed torque', '< 0.1 mm', 'M, c, g, θ̈_d'], ['(d) OSC', '< 0.1 mm', 'Λ, μ, p, ẍ_d']])}
+${P('(c) and (d) are algebraically the same controller for a square J and a perfect model — hence the same numbers. Make the model wrong (e.g. ×1.2 mass in 𝒢 only) and the PD part must absorb the difference, as with every real robot.')}`);
+    return live + out[St];
+  },
+};
+
+/* ======================================================================= start */
+const topic = (new URLSearchParams(location.hash.slice(1)).get('topic')) || 'fk';
+const C = T[topic] || T.fk;
+SL.app(Object.assign({ view: '2d' }, C));
+</script>
+</body></html>

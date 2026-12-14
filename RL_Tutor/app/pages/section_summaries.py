@@ -197,6 +197,10 @@ class SectionSummary(Page):
             self._rigid_motion_summary(lookup)
             self.finish()
             return
+        if self.SECTION == 'Dynamics':
+            self._dynamics_review()
+            self.finish()
+            return
         for heading,text,num,key in RECAPS[self.SECTION]:
             card=Card(heading)
             card.add(body(text))
@@ -239,6 +243,24 @@ class SectionSummary(Page):
         self.add(card)
         self.arm_capstone = RigidArmLab(capstone=True)
         self.add(self.arm_capstone)
+
+
+    def _dynamics_review(self):
+        """The 3R arm coded in MuJoCo: per topic, plain-text notes then a lab explorer."""
+        from ..widgets.step_lab import StepLab
+        from .dyn_review import INTRO, TOPICS
+        intro = Card('the 3R arm, coded and checked')
+        intro.add(body(escape(INTRO)))
+        self.add(intro)
+        self.review_labs = []
+        for key, heading, notes in TOPICS:
+            card = Card(heading + ' · notes')
+            card.add(body('<br><br>'.join(escape(n) for n in notes)))
+            self.add(card)
+            lab = StepLab('dyn_review.html', heading, height=880, prefix='Lab explorer · ',
+                          fragment=f'topic={key}')
+            self.review_labs.append(lab)
+            self.add(lab)
 
 
 def with_summaries(classes):
