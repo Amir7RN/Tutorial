@@ -1,0 +1,317 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Force control and hybrid motion-force control: how P splits a wrench</title>
+<link rel="stylesheet" href="steplab.css">
+<script src="steplab.js"></script>
+<style>
+table.d{border-collapse:collapse;font-size:.82rem;margin:4px 0 9px;width:100%}
+table.d td,table.d th{border-bottom:1px solid var(--line);padding:3px 6px;text-align:left;vertical-align:top}
+table.d th{color:var(--muted)}
+.box{border-left:3px solid var(--a);padding:2px 0 2px 9px;margin:4px 0 9px}
+.warn{border-left:3px solid var(--b);padding:2px 0 2px 9px;margin:4px 0 9px}
+.steps{gap:2px}.step{padding:2px 8px}.step b{font-size:.82rem}.step .t{font-size:.82rem}
+</style>
+</head><body>
+<script>
+/* A planar 2R arm in a vertical plane (L = 1, 0.8 m; m = 2, 1.5 kg) touches a rigid wall
+   (Modern Robotics 11.5-11.6). Task space = hand position x ∈ R², wrench = hand force F ∈ R².
+   Wall: n·(x − W0) = 0, so A = nᵀ (k = 1). Clamped ("in concrete"): A = I (k = 2).
+   Simulation: joint-space constrained dynamics  M q̈ + h = τ + A_qᵀ λ,  A_q = A J,
+   with Baumgarte stabilisation and projection back onto the constraint every 1 ms step.     */
+const f = SL.f, E = SL.eq, ul = SL.ul, mat = SL.mat, D2R = Math.PI / 180;
+const P_ = s => `<p>${s}</p>`, BOX = s => `<div class="box">${s}</div>`, WARN = s => `<div class="warn">${s}</div>`;
+const tbl = (head, rows) => `<table class="d"><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;
+const v2 = (v, d = 2) => '(' + v.map(x => f(x, d)).join(', ') + ')';
+
+/* ---------- 2×2 linear algebra ---------- */
+const mm = (A, B) => [[A[0][0] * B[0][0] + A[0][1] * B[1][0], A[0][0] * B[0][1] + A[0][1] * B[1][1]], [A[1][0] * B[0][0] + A[1][1] * B[1][0], A[1][0] * B[0][1] + A[1][1] * B[1][1]]];
+const mv = (A, v) => [A[0][0] * v[0] + A[0][1] * v[1], A[1][0] * v[0] + A[1][1] * v[1]];
+const tr = A => [[A[0][0], A[1][0]], [A[0][1], A[1][1]]];
+const inv = A => { const d = A[0][0] * A[1][1] - A[0][1] * A[1][0]; return [[A[1][1] / d, -A[0][1] / d], [-A[1][0] / d, A[0][0] / d]]; };
+const add = (a, b) => a.map((x, i) => x + b[i]), sub = (a, b) => a.map((x, i) => x - b[i]), scl = (a, k) => a.map(x => x * k);
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1], outer = (a, b) => [[a[0] * b[0], a[0] * b[1]], [a[1] * b[0], a[1] * b[1]]];
+const madd = (A, B, k = 1) => A.map((r, i) => r.map((x, j) => x + k * B[i][j])), I2 = [[1, 0], [0, 1]];
+
+/* ---------- the arm ---------- */
+const L1 = 1, L2 = .8, m1 = 2, m2 = 1.5, r1 = .5, r2 = .4, J1 = .17, J2 = .08, G = 9.81;
+const Mq = q => { const c2 = Math.cos(q[1]), a = J2 + m2 * (r2 * r2 + L1 * r2 * c2);
+  return [[J1 + J2 + m1 * r1 * r1 + m2 * (L1 * L1 + r2 * r2 + 2 * L1 * r2 * c2), a], [a, J2 + m2 * r2 * r2]]; };
+const cq = (q, w) => { const s2 = Math.sin(q[1]), k = m2 * L1 * r2 * s2; return [-k * (2 * w[0] * w[1] + w[1] * w[1]), k * w[0] * w[0]]; };
+const gq = (q, kg = 1) => { const c1 = Math.cos(q[0]), c12 = Math.cos(q[0] + q[1]);
+  return [kg * ((m1 * r1 + m2 * L1) * G * c1 + m2 * r2 * G * c12), kg * m2 * r2 * G * c12]; };
+const fk = q => [L1 * Math.cos(q[0]) + L2 * Math.cos(q[0] + q[1]), L1 * Math.sin(q[0]) + L2 * Math.sin(q[0] + q[1])];
+const elbow = q => [L1 * Math.cos(q[0]), L1 * Math.sin(q[0])];
+const Jq = q => { const s1 = Math.sin(q[0]), c1 = Math.cos(q[0]), s12 = Math.sin(q[0] + q[1]), c12 = Math.cos(q[0] + q[1]);
+  return [[-L1 * s1 - L2 * s12, -L2 * s12], [L1 * c1 + L2 * c12, L2 * c12]]; };
+const Jdqd = (q, w) => { const a = q[0], b = q[0] + q[1], wb = w[0] + w[1];
+  return [-L1 * Math.cos(a) * w[0] * w[0] - L2 * Math.cos(b) * wb * wb, -L1 * Math.sin(a) * w[0] * w[0] - L2 * Math.sin(b) * wb * wb]; };
+const ik = x => { const d = (x[0] ** 2 + x[1] ** 2 - L1 * L1 - L2 * L2) / (2 * L1 * L2), q2 = -Math.acos(Math.max(-1, Math.min(1, d)));
+  return [Math.atan2(x[1], x[0]) - Math.atan2(L2 * Math.sin(q2), L1 + L2 * Math.cos(q2)), q2]; };
+/* task-space quantities: Λ = (J M⁻¹ Jᵀ)⁻¹,  η = Λ(J M⁻¹ h − J̇q̇)   (F = Λẍ + η) */
+const task = (q, w, kg = 1) => { const J = Jq(q), Mi = inv(Mq(q)), JMi = mm(J, Mi), Lam = inv(mm(JMi, tr(J)));
+  const h = add(cq(q, w), gq(q, kg)); return { J, Lam, eta: mv(Lam, sub(mv(JMi, h), Jdqd(q, w))) }; };
+
+/* ---------- wall and the projection ---------- */
+const W0 = [1.2, .3];
+const geom = () => { const ph = SL.v.phi * D2R, n = [Math.cos(ph), Math.sin(ph)], t = [-Math.sin(ph), Math.cos(ph)]; return { n, t }; };
+/* P = I − Aᵀ(AΛ⁻¹Aᵀ)⁻¹AΛ⁻¹ for A = nᵀ (k = 1) */
+const Pof = (Lam, n) => { const Li = inv(Lam), Lin = mv(Li, n), s = dot(n, Lin); return madd(I2, outer(n, mv(tr(Li), n)), -1 / s); };
+/* wall angle φ (deg, in −90…90) at which t = (−sin φ, cos φ) is an eigenvector of Λ */
+const phiAligned = Lam => { const a = .5 * Math.atan2(2 * Lam[0][1], Lam[0][0] - Lam[1][1]); let p = (a / D2R) - 90; while (p < -90) p += 180; while (p > 90) p -= 180; if (Math.abs(p) > 45) p += p > 0 ? -90 : 90; return p; };
+const MODES = ['P (book: dynamically consistent)', 'naive selection S = t tᵀ, n nᵀ', 'no projection (just add)'];
+
+/* ---------- one run ---------- */
+function run(o) {     // o: {clamp, mode, fd, delta, dOff, ge, fb, Kfp, Kfi, amp}
+  const { n, t } = geom(), dir = [Math.cos(SL.v.phi * D2R + o.delta * D2R), Math.sin(SL.v.phi * D2R + o.delta * D2R)];
+  const kgM = 1 + o.ge / 100, H = .001, TE = 4, w0 = 4, Kp = 400, Kd = 40, bg = 60;
+  const xd = tt => add(add(W0, scl(t, o.amp * Math.sin(w0 * tt))), scl(n, o.dOff));
+  const vd = tt => scl(t, o.amp * w0 * Math.cos(w0 * tt)), ad = tt => scl(t, -o.amp * w0 * w0 * Math.sin(w0 * tt));
+  let q = ik(W0), w = mv(inv(Jq(q)), o.clamp ? [0, 0] : vd(0)), eI = o.clamp ? [0, 0] : 0, fm = o.clamp ? [0, 0] : 0;
+  const out = { t: [], f: [], et: [], en: [], q: [], tau: [], Fm: [], Ff: [] }, N = Math.round(TE / H);
+  const Arow = o.clamp ? I2 : [n];                        // rows of A (task space)
+  for (let i = 0; i <= N; i++) {
+    const tt = i * H, T = task(q, w, kgM), J = T.J, x = fk(q), xv = mv(J, w);
+    const qs = q.slice();                                 // sampled state is the one the controller saw
+    let F, Fm = [0, 0], Ff = [0, 0];
+    if (o.clamp) {                                        // pure force control: τ = g̃ + Jᵀ(F_d + K_fp F_e + K_fi ∫F_e)
+      const Fd = scl(dir, o.fd), Fe = sub(Fd, fm);
+      Ff = o.fb ? add(add(Fd, scl(Fe, o.Kfp)), scl(eI, o.Kfi)) : Fd; F = Ff;
+      if (o.fb) eI = add(eI, scl(Fe, H));
+      var tau = add(gq(q, kgM), mv(tr(J), F));
+    } else {
+      const ac = add(add(ad(tt), scl(sub(vd(tt), xv), Kd)), scl(sub(xd(tt), x), Kp));
+      Fm = mv(T.Lam, ac);
+      const fe = o.fd - fm, fcmd = o.fd + (o.fb ? o.Kfp * fe + o.Kfi * eI : 0); if (o.fb) eI += fe * H;
+      Ff = scl(dir, fcmd);
+      const P = Pof(T.Lam, n);
+      const Fmp = o.mode === 0 ? mv(P, Fm) : o.mode === 1 ? scl(t, dot(t, Fm)) : Fm;
+      const Ffp = o.mode === 0 ? mv(madd(I2, P, -1), Ff) : o.mode === 1 ? scl(n, dot(n, Ff)) : Ff;
+      F = add(add(Fmp, Ffp), T.eta); Fm = Fmp; Ff = Ffp;
+      var tau = mv(tr(J), F);
+    }
+    /* constrained forward dynamics */
+    const Mx = Mq(q), Mi = inv(Mx), h = add(cq(q, w), gq(q)), rhs0 = sub(tau, h), jd = Jdqd(q, w);
+    const Aq = Arow.map(a => [a[0] * J[0][0] + a[1] * J[1][0], a[0] * J[0][1] + a[1] * J[1][1]]);
+    const cerr = o.clamp ? sub(x, W0) : [dot(n, sub(x, W0))], cv = o.clamp ? xv : [dot(n, xv)], ajd = Arow.map(a => dot(a, jd));
+    const k = Aq.length, AMiAt = Aq.map(r => Aq.map(s => dot(r, mv(Mi, s)))), AMiR = Aq.map(r => dot(r, mv(Mi, rhs0)));
+    const b = cerr.map((c, j) => -ajd[j] - 2 * bg * cv[j] - bg * bg * c - AMiR[j]);
+    const lam = k === 1 ? [b[0] / AMiAt[0][0]] : mv(inv(AMiAt), b);
+    const qdd = mv(Mi, add(rhs0, Aq.reduce((s, r, j) => add(s, scl(r, lam[j])), [0, 0])));
+    w = add(w, scl(qdd, H)); q = add(q, scl(w, H));
+    /* project back onto the constraint (position, then velocity) */
+    { const J2_ = Jq(q), Aq2 = Arow.map(a => [a[0] * J2_[0][0] + a[1] * J2_[1][0], a[0] * J2_[0][1] + a[1] * J2_[1][1]]), x2 = fk(q);
+      const c2 = o.clamp ? sub(x2, W0) : [dot(n, sub(x2, W0))], G2 = Aq2.map(r => Aq2.map(s => dot(r, s)));
+      const corr = k === 1 ? [c2[0] / G2[0][0]] : mv(inv(G2), c2), cv2 = Aq2.map(r => dot(r, w)), corv = k === 1 ? [cv2[0] / G2[0][0]] : mv(inv(G2), cv2);
+      Aq2.forEach((r, j) => { q = sub(q, scl(r, corr[j])); w = sub(w, scl(r, corv[j])); }); }
+    fm = o.clamp ? scl(Arow.reduce((s, r, j) => add(s, scl(r, lam[j])), [0, 0]), -1) : -lam[0];   // hand pushes the wall
+    if (i % 10 === 0) { const xn = x; out.t.push(tt); out.f.push(fm); out.q.push(qs); out.tau.push(tau);
+      out.Fm.push(Fm); out.Ff.push(Ff);
+      if (!o.clamp) { out.et.push(dot(t, sub(xn, xd(tt)))); out.en.push(dot(n, sub(xn, W0))); } }
+  }
+  const late = a => a.slice(Math.floor(a.length * .25));
+  const rms = a => Math.sqrt(a.reduce((s, x) => s + x * x, 0) / Math.max(1, a.length));
+  if (o.clamp) { const fe = late(out.f).map(F => Math.hypot(F[0] - o.fd * dir[0], F[1] - o.fd * dir[1])); out.fErr = rms(fe); out.fEnd = out.f[out.f.length - 1]; }
+  else { out.fErr = rms(late(out.f).map(x => x - o.fd)); out.eRms = rms(late(out.et)); out.fMin = Math.min(...late(out.f)); out.fMax = Math.max(...late(out.f)); }
+  return out;
+}
+
+/* ---------- state, cache ---------- */
+let FB = true, CUR = 1, RUN = null, CMP = null, KEY = '', FW = [.7, .45], ZOOM = null;
+const opts = () => ({ clamp: SL.st <= 1, mode: SL.v.mode, fd: SL.v.fd, delta: SL.v.delta, dOff: SL.v.doff / 1000, ge: SL.v.ge, fb: FB,
+  Kfp: SL.v.kfp / 10, Kfi: SL.v.kfi, amp: .25 });
+const update = () => { const k = JSON.stringify([SL.v, FB, SL.st]); if (k === KEY) return; KEY = k;
+  RUN = run(opts()); CMP = SL.st === 6 ? [0, 1, 2].map(m => run(Object.assign(opts(), { mode: m }))) : null; };
+
+SL.app({
+  title: 'Force control and hybrid motion–force control on a 2R arm',
+  sub: 'Modern Robotics 11.5–11.6. First the hand is clamped (“in concrete”) and we control only force. Then it touches a wall: motion along the wall, force into it. The projection P decides which part of a commanded wrench moves the hand and which part only presses on the wall. Step 4 lets you drag a wrench and watch P split it.',
+  view: '2d',
+  legend: [['--bad', 'wall'], ['--a', 'n: force direction'], ['--c', 't: free motion'], ['--d', 'range of P = Λ t'], ['--b', 'contact force'], ['--e', 'your wrench F']],
+  controls: [
+    { id: 'fd', label: 'desired push f_d', min: 0, max: 40, value: 15, fmt: x => x + ' N' },
+    { id: 'phi', label: 'wall normal angle φ', min: -40, max: 40, value: 20, fmt: x => x + '°' },
+    { id: 'mode', label: 'projection', min: 0, max: 2, value: 0, fmt: x => MODES[x] },
+    { id: 'doff', label: 'motion target inside wall by', min: 0, max: 20, value: 0, fmt: x => x + ' mm' },
+    { id: 'delta', label: 'force direction error δ', min: -30, max: 30, value: 0, fmt: x => x + '°' },
+    { id: 'ge', label: 'gravity model error', min: -40, max: 40, value: 0, fmt: x => (x > 0 ? '+' : '') + x + ' %' },
+    { id: 'kfp', label: 'K_fp (force P gain)', min: 0, max: 9, value: 3, fmt: x => f(x / 10, 1) },
+    { id: 'kfi', label: 'K_fi (force I gain)', min: 0, max: 60, value: 20, fmt: x => x + ' 1/s' },
+  ],
+  onControl() { SL.stopPlay && SL.stopPlay(); CUR = 1; },
+  buttons: [{ label: 'Force feedback on', toggle: true, pressed: true, onclick: e => { FB = !FB; e.setAttribute('aria-pressed', FB); e.textContent = FB ? 'Force feedback on' : 'Force feedback off'; CUR = 1; SL.redraw(); } }],
+  drag: () => [{ pos: () => FW, panel: () => SL.st === 4 ? ZOOM : null, set: p => { FW = [Math.max(-1.1, Math.min(1.1, p[0])), Math.max(-1.1, Math.min(1.1, p[1]))]; } }],
+  onStep(i) { SL.stopPlay && SL.stopPlay(); CUR = 1;
+    //            fd  phi mode doff delta ge  kfp kfi  fb
+    const pre = [[15, 20, 0, 0, 0, 0, 3, 20, false], [15, 20, 0, 0, 0, 30, 3, 20, true], [15, 20, 0, 0, 0, 0, 3, 20, true], [15, 20, 0, 0, 0, 0, 3, 20, true],
+      [15, 20, 0, 0, 0, 0, 3, 20, true], [15, 20, 0, 0, 0, 0, 3, 20, true], [15, 20, 1, 0, 0, 0, 3, 20, false], [15, 20, 0, 0, 0, 0, 3, 20, true]][i];
+    ['fd', 'phi', 'mode', 'doff', 'delta', 'ge', 'kfp', 'kfi'].forEach((k, j) => SL.setControl(k, pre[j])); FB = pre[8]; KEY = '';
+    const b = [...document.querySelectorAll('#btns button')].find(x => x.textContent.startsWith('Force feedback'));
+    if (b) { b.setAttribute('aria-pressed', FB); b.textContent = FB ? 'Force feedback on' : 'Force feedback off'; } },
+  play: { tick(dt) { CUR = Math.min(1, CUR + dt / 4); if (CUR >= 1) SL.stopPlay(); } },
+  reset() { CUR = 0; },
+  steps: [
+    ['Force control: the hand “in concrete”', 'The hand cannot move at all, so every wrench is a force on the environment. τ = g̃(θ) + Jᵀ F_d: hold up the arm, then add the joint torques that make the hand push F_d.'],
+    ['Force feedback: PI, and why no D', 'With a wrong gravity model the open-loop push is wrong. A force sensor + PI on the force error fixes it: F_cmd = F_d + K_fp F_e + K_fi ∫F_e. No D: no dynamics between τ and F, and the sensor is noisy.'],
+    ['A wall: some directions free, some blocked', 'The wall forbids motion along n (natural constraint) and can push back only along n. So command motion along t and force along n (artificial constraints). A = nᵀ, Aẋ = 0.'],
+    ['Constrained task dynamics and P', 'F = Λẍ + η + Aᵀλ, Aẋ = 0. Solve for λ, eliminate it: P = I − Aᵀ(AΛ⁻¹Aᵀ)⁻¹AΛ⁻¹. Same derivation as page 141 with Λ in place of M.'],
+    ['How P splits a wrench (drag it)', 'Every wrench F = PF + (I − P)F. PF moves the hand and does not press the wall; (I − P)F presses the wall and does not move the hand. The two parts are not perpendicular: P is an oblique projection.'],
+    ['The hybrid controller', 'F = P[Λ̃(ẍ_d + K_p e + K_d ė)] + (I − P)[F_d + K_fp F_e + K_fi∫F_e] + η̃,  τ = JᵀF. Design each loop as if alone; P and I − P throw away what would disturb the other.'],
+    ['Why P and not something simpler?', 'Compare P, the naive selection matrix and no projection. Move the motion target into the wall, tilt the force direction: only P keeps force and motion apart.'],
+    ['Summary and code', 'The answer to “is motion in the null space of force?”, a table, and Python for your own arm.'],
+  ],
+  draw(Pl) {
+    update(); const St = SL.st, R = RUN, nS = R.t.length, k = Math.min(nS - 1, Math.floor(CUR * (nS - 1))), { n, t } = geom();
+    const q = R.q[k], x = fk(q), clamp = St <= 1;
+    /* arm + wall */
+    const A = Pl.panel(0, 0, .5, .58, [-.3, 1.9, -.75, 1.25]); A.frame(clamp ? 'hand clamped: no motion at all' : 'hand on a wall'); A.grid(.5);
+    A.line([-.3, 0], [1.9, 0], '--line', 1);
+    if (clamp) { A.poly([[W0[0] - .12, W0[1] - .12], [W0[0] + .12, W0[1] - .12], [W0[0] + .12, W0[1] + .12], [W0[0] - .12, W0[1] + .12]], '--bad', 2, null, '--bad', true); A.text([W0[0] + .13, W0[1] + .1], 'concrete', '--bad', 0, 0, { size: 12 }); }
+    else { const a = add(W0, scl(t, -.7)), b = add(W0, scl(t, .7)); A.line(a, b, '--bad', 4);
+      for (let s = -.7; s <= .7; s += .08) { const p = add(W0, scl(t, s)); A.line(p, add(p, add(scl(n, .06), scl(t, -.04))), '--bad', 1.2); } }
+    A.arm([[0, 0], elbow(q), x], { jc: ['--d', '--e'] });
+    if (!clamp) { A.arrow(x, scl(n, .25), '--a', 2, 'n'); A.arrow(x, scl(t, .25), '--c', 2, 't'); }
+    const fv = clamp ? R.f[k] : scl(n, R.f[k]); A.arrow(x, scl(fv, .02), '--b', 3, f(clamp ? Math.hypot(...fv) : R.f[k], 1) + ' N', null, 6, 16);
+    A.text([-.25, -.68], `t = ${f(R.t[k], 2)} s   τ = ${v2(R.tau[k], 1)} N·m`, '--muted', 0, 0, { size: 12 });
+    /* right: wrench geometry (step 4) or readout */
+    const T0 = task(q, [0, 0]), Lam = T0.Lam, P = Pof(Lam, n), IP = madd(I2, P, -1);
+    if (St >= 3 && St <= 4) {
+      const Z = Pl.panel(.5, 0, .5, .58, [-1.25, 1.25, -1.25, 1.25]); ZOOM = Z; Z.frame('wrench space at the hand (1 unit = 20 N)');
+      Z.clip(() => {
+        Z.line(scl(t, -2), scl(t, 2), '--c', 1.5, [6, 4]); Z.line(scl(n, -2), scl(n, 2), '--a', 1.5, [6, 4]);
+        const Lt = mv(Lam, t), u = scl(Lt, 1 / Math.hypot(...Lt)); Z.line(scl(u, -2), scl(u, 2), '--d', 2.5);
+        const ev = Math.max(...[0, 1].map(i => Math.hypot(Lam[0][i], Lam[1][i]))); Z.ellipse([0, 0], Lam.map(r => r.map(x => x / ev * .55)), '--grey', 1.2, [3, 3]);
+        if (St === 4) { const PF = mv(P, FW), QF = mv(IP, FW);
+          Z.arrow([0, 0], FW, '--e', 3, 'F'); Z.arrow([0, 0], PF, '--d', 3, 'PF'); Z.arrow([0, 0], QF, '--a', 3, '(I−P)F');
+          Z.line(PF, FW, '--grey', 1, [3, 3]); Z.line(QF, FW, '--grey', 1, [3, 3]);
+          const acc = mv(inv(Lam), PF); Z.arrow([0, 0], scl(acc, .25), '--c', 2, 'ẍ from PF', [4, 3]);
+          Z.dot(FW, 7, '--e', true); }
+      });
+      Z.text([-1.2, -1.1], 'green dashed: free motion t   blue dashed: force n   violet: Λt = where P lands   grey: Λ ellipse', '--muted', 0, 0, { size: 11 });
+    } else {
+      const Rd = Pl.panel(.5, 0, .5, .58, [0, 1, 0, 1], false); Rd.frame('live'); ZOOM = null;
+      const lines = clamp ? [[`F_d = ${v2(scl([Math.cos((SL.v.phi + SL.v.delta) * D2R), Math.sin((SL.v.phi + SL.v.delta) * D2R)], SL.v.fd), 1)} N`, '--ink'],
+        [`measured F = ${v2(R.f[k], 2)} N`, '--b'], [`force error RMS = ${f(R.fErr, 2)} N`, R.fErr < .2 ? '--c' : '--bad'],
+        [`gravity model error ${SL.v.ge} %, feedback ${FB ? 'on' : 'off'}`, '--muted'], [`τ = g̃ + JᵀF_cmd = ${v2(R.tau[k], 2)} N·m`, '--ink']]
+        : [[MODES[SL.v.mode], '--ink'], [`contact force = ${f(R.f[k], 2)} N (target ${SL.v.fd})`, '--b'],
+          [`force error RMS = ${f(R.fErr, 2)} N   range ${f(R.fMin, 1)}…${f(R.fMax, 1)}`, R.fErr < .5 ? '--c' : '--bad'],
+          [`motion error along t, RMS = ${f(R.eRms * 1000, 2)} mm`, R.eRms < .002 ? '--c' : '--bad'],
+          [`P = ${JSON.stringify(P.map(r => r.map(x => +x.toFixed(2))))}`, '--d']];
+      if (CMP) CMP.forEach((c, i) => lines.push([`${['P', 'S', 'none'][i]}: force RMS ${f(c.fErr, 2)} N, motion RMS ${f(c.eRms * 1000, 2)} mm`, ['--c', '--b', '--bad'][i]]));
+      lines.forEach(([s, c], i) => Rd.label(Rd.x + 10, Rd.y + 38 + i * 22, s, c, { mono: true, size: 11.5 }));
+    }
+    /* time plots */
+    const fser = [{ pts: [[0, SL.v.fd], [4, SL.v.fd]], cl: '--grey', dash: [5, 4], label: 'f_d' }];
+    if (clamp) fser.push({ pts: R.t.slice(0, k + 1).map((tt, i) => [tt, Math.hypot(...R.f[i])]), cl: '--b', label: '|F| measured' });
+    else if (CMP) CMP.forEach((c, i) => fser.push({ pts: c.t.map((tt, j) => [tt, c.f[j]]), cl: ['--c', '--b', '--bad'][i], w: 1.4, label: ['P', 'S', 'none'][i] }));
+    else fser.push({ pts: R.t.slice(0, k + 1).map((tt, i) => [tt, R.f[i]]), cl: '--b', label: 'contact force' });
+    Pl.panel(0, .6, .5, .4, [0, 4, Math.min(0, SL.v.fd - 25), SL.v.fd + 25], false).series(fser, { title: 'force into the wall (N) vs time (s)' });
+    if (clamp) {
+      const ser = [0, 1].map(j => ({ pts: R.t.slice(0, k + 1).map((tt, i) => [tt, R.tau[i][j]]), cl: j ? '--e' : '--d', label: 'τ' + (j + 1) }));
+      const lo = Math.min(...R.tau.flat()) - 5, hi = Math.max(...R.tau.flat()) + 5;
+      Pl.panel(.51, .6, .49, .4, [0, 4, lo, hi], false).series(ser, { title: 'joint torques (N·m)' });
+    } else {
+      const src = CMP || [R], ser = src.map((c, i) => ({ pts: c.t.slice(0, CMP ? undefined : k + 1).map((tt, j) => [tt, c.et[j] * 1000]), cl: CMP ? ['--c', '--b', '--bad'][i] : '--c', w: 1.4, label: CMP ? ['P', 'S', 'none'][i] : 'error along t' }));
+      const mx = Math.max(1, ...src.flatMap(c => c.et.slice(30).map(v => Math.abs(v * 1000)))) * 1.2;
+      Pl.panel(.51, .6, .49, .4, [0, 4, -mx, mx], false).series(ser, { title: 'motion error along the wall (mm)' });
+    }
+  },
+  math(St) {
+    update(); const R = RUN, { n, t } = geom(), q = R.q[R.q.length - 1], T0 = task(q, [0, 0]), Lam = T0.Lam, Li = inv(Lam), P = Pof(Lam, n), IP = madd(I2, P, -1);
+    const J = Jq(q), out = [];
+    out.push(() => `${P_('<b>Force control</b>: the goal is a wrench on the environment, not a motion. Imagine the hand set in concrete — it can push in any direction and never moves.')}
+${P_('Start from the dynamics with a tip wrench (chapter 8):')}
+${E(`τ = M(θ)θ̈ + c(θ, θ̇) + g(θ) + Jᵀ(θ) F_tip
+hand does not move ⇒ θ̇ = θ̈ = 0 ⇒  τ = g(θ) + Jᵀ(θ) F_tip
+control law:                        τ = g̃(θ) + Jᵀ(θ) F_d`)}
+${E(`J = ${JSON.stringify(J.map(r => r.map(x => +x.toFixed(3))))}
+g̃(θ) = ${v2(gq(q, 1 + SL.v.ge / 100), 2)} N·m      Jᵀ F_d = ${v2(mv(tr(J), scl([Math.cos((SL.v.phi + SL.v.delta) * D2R), Math.sin((SL.v.phi + SL.v.delta) * D2R)], SL.v.fd)), 2)} N·m
+measured F = ${v2(R.f[R.f.length - 1], 2)} N   (force error RMS ${f(R.fErr, 3)} N)`)}
+${ul(['First term holds the arm up, second makes the hand push. The only feedback used: joint angles (for J and g̃). No force sensor yet.', 'Jᵀ maps a hand force to joint torques (statics). Change f_d or φ: τ changes; the hand does not move.', 'Exact model ⇒ exact force. Next step: a wrong model.'])}`);
+    out.push(() => `${P_('Gravity model off by ' + SL.v.ge + ' %. Without a force sensor the joints push g̃ − g too much, and Jᵀ⁻¹ of that leaks into the hand force:')}
+${E(`F_actual = F_d + J⁻ᵀ (g̃ − g) = F_d + ${v2(mv(inv(tr(J)), sub(gq(q, 1 + SL.v.ge / 100), gq(q))), 2)} N`)}
+${P_('Add a 6-axis force-torque sensor at the wrist and close the loop on the wrench error F_e = F_d − F:')}
+${E(`τ = g̃(θ) + Jᵀ(θ) ( F_d + K_fp F_e + K_fi ∫F_e dt )
+K_fp = ${f(SL.v.kfp / 10, 1)},  K_fi = ${SL.v.kfi} 1/s,  feedback ${FB ? 'ON' : 'OFF'}
+force error RMS = ${f(R.fErr, 3)} N`)}
+${ul(['Toggle “Force feedback”: off → a constant error; on → the integral learns the missing torque and the error goes to 0. Exactly like PID holding the weight on the motion page.', '<b>Why no D term?</b> (1) In the rigid model there is no dynamics between τ and F: the force responds instantly, so there is nothing for a derivative to damp. (2) F/T sensors are noisy; differentiating noise amplifies it. In practice the force signal is low-pass filtered.', 'Feedforward F_d still does most of the work; PI only fixes what the model got wrong.'])}`);
+    out.push(() => `${P_('Usually the hand is <b>not</b> in concrete: some directions are free, some blocked. A board, a wall, a door handle. Each contact gives Pfaffian constraints on the hand twist:')}
+${E(`A(θ) V = 0,   here A = nᵀ = [${f(n[0], 3)}  ${f(n[1], 3)}]   (k = 1 constraint, 2 − 1 = 1 free direction)
+free motion direction  t = ${v2(t, 3)}     (null space of A: A t = 0)
+force the wall can take: along n            (row space of A: Aᵀλ)`)}
+${tbl(['task', 'natural constraints (world)', 'artificial constraints (you command)'], [
+  ['this wall (planar)', 'no velocity along n; no force along t (no friction)', 'force along n (f_d), motion along t'],
+  ['eraser on a whiteboard (6-D)', 'v_z = 0, ω_x = ω_y = 0 (3)', 'motion v_x, v_y, ω_z; force f_z, moments m_x, m_y'],
+  ['gripper on a door handle (6-D)', '5 velocity components blocked by the hinge', '1 motion (rotate about hinge); 5 wrench components'],
+])}
+${BOX('Rule: in each direction you control <b>either</b> motion <b>or</b> force, never both. Where the world blocks motion, you can choose the force; where it allows motion, the force is whatever inertia needs (you can only choose the motion). Count: 6 = k force directions + (6 − k) motion directions.')}
+${P_('Press Play: the hand slides along the wall while pressing f_d = ' + SL.v.fd + ' N into it.')}`);
+    const LiA = mv(Li, n), s = dot(n, LiA);
+    out.push(() => `${P_('Write the hand dynamics with the wall force (chapter 8, task space, k = 1):')}
+${E(`F = Λ(θ) ẍ + η(θ, θ̇) + Aᵀ λ        A ẋ = 0     (λ: the wall's push on the hand)
+Λ = ${JSON.stringify(Lam.map(r => r.map(x => +x.toFixed(3))))}  kg`)}
+${P_('<b>Unknowns</b>: ẍ and λ. Differentiate the constraint: A ẍ = 0 (straight wall). Solve the first line for ẍ and substitute:')}
+${E(`ẍ = Λ⁻¹(F − η − Aᵀλ)
+A Λ⁻¹(F − η) − AΛ⁻¹Aᵀ λ = 0
+λ = (AΛ⁻¹Aᵀ)⁻¹ AΛ⁻¹ (F − η)        AΛ⁻¹Aᵀ = ${f(s, 4)} 1/kg (a scalar here)`)}
+${P_('Put λ back in the first line:')}
+${E(`F − Aᵀλ = [ I − Aᵀ(AΛ⁻¹Aᵀ)⁻¹AΛ⁻¹ ] (F − η)  =  P (F − η)
+⇒   P F = P (Λẍ + η)          λ gone
+
+P = ${JSON.stringify(P.map(r => r.map(x => +x.toFixed(4))))}
+checks:  P Aᵀ = ${v2(mv(P, n), 6)}     P² − P = ${JSON.stringify(madd(mm(P, P), P, -1).map(r => r.map(x => +x.toFixed(6))))}
+         A Λ⁻¹ P = ${v2(mv(tr(P), LiA), 6)}     rank P = 2 − k = 1     P symmetric? ${Math.abs(P[0][1] - P[1][0]) < 1e-9 ? 'yes' : 'NO (oblique)'}`)}
+${ul(['Identical to page 141 (P = I − Aᵀ(AM⁻¹Aᵀ)⁻¹AM⁻¹ for joint torques) with Λ in place of M and wrenches in place of torques.', '<b>PAᵀ = 0</b>: any wrench along the wall normal is wiped out by P — it only changes λ.', '<b>AΛ⁻¹P = 0</b>: a wrench that survives P causes an acceleration Λ⁻¹PF with no component into the wall — it never loads the wall.', 'For the eraser, P is 6×6 of rank 3; for the door, rank 1.'])}`);
+    const PF = mv(P, scl(FW, 20)), QF = mv(IP, scl(FW, 20)), lt = mv(Lam, t);
+    out.push(() => `${P_('<b>Drag the pink wrench F</b> (1 unit = 20 N). P splits it into two pieces that add back to F:')}
+${E(`F        = ${v2(scl(FW, 20), 2)} N
+PF       = ${v2(PF, 2)} N      → moves the hand:    ẍ = Λ⁻¹PF = ${v2(mv(Li, PF), 3)} m/s²  (along t: ${f(dot(mv(Li, PF), t), 3)}, along n: ${f(dot(mv(Li, PF), n), 6)})
+(I − P)F = ${v2(QF, 2)} N      → presses the wall with ${f(dot(n, QF), 2)} N more, causes no motion`)}
+${BOX('<b>Your question: is motion in the null space of force, and vice versa?</b><br>' +
+  '• <b>Twists</b> the hand can have: the null space of A (here the line t).<br>' +
+  '• <b>Wrenches</b> the wall can resist: the row space of A, Aᵀλ (here the line n).<br>' +
+  'These two are complementary in the <b>power</b> sense: (Aᵀλ)ᵀV = λᵀ(AV) = 0 for every allowed V — the constraint wrench does no work on any allowed motion (“workless”, page 141). So yes: the force space is exactly the set of wrenches that annihilate every allowed twist. Motion and force live in different spaces (twists vs wrenches) and are dual, not two halves of one space.<br><br>' +
+  '<b>P works inside wrench space only.</b> It splits a wrench along two lines: n (pure wall force) and Λt (violet: the wrench that produces pure motion along t). Λt is generally <b>not</b> perpendicular to n — the arm’s inertia couples directions — so P is an oblique projection, not the orthogonal “keep the t-component” you might expect. The dashed grey lines of the parallelogram are parallel to n and to Λt.')}
+${E(`Λ t = ${v2(lt, 3)}   angle between Λt and n: ${f(Math.acos(Math.abs(dot(lt, n)) / Math.hypot(...lt)) / D2R, 1)}°  (90° would mean an orthogonal split)`)}
+${P_('Change φ: the violet line moves. At φ ≈ ' + f(phiAligned(Lam), 0) + '° (or that ± 90°) t is an eigenvector of Λ, Λt is parallel to t, and P becomes the plain selection t tᵀ — the only case where the naive selection matrix is right. A wall pointing along an eigenvector of Λ is a coincidence, not the rule.')}`);
+    out.push(() => `${P_('<b>The hybrid controller</b> (task space, with the hand position as x):')}
+${E(`motion loop:  F_m = Λ̃ ( ẍ_d + K_p (x_d − x) + K_d (ẋ_d − ẋ) )         K_p = 400, K_d = 40
+force loop:   F_f = n ( f_d + K_fp f_e + K_fi ∫f_e )                   f_e = f_d − f_measured
+combine:      F = P F_m + (I − P) F_f + η̃,         τ = Jᵀ F
+
+now: F_m = ${v2(R.Fm[R.Fm.length - 1], 2)}   F_f = ${v2(R.Ff[R.Ff.length - 1], 2)}  (after projection)
+contact force RMS error = ${f(R.fErr, 3)} N,   motion error RMS = ${f(R.eRms * 1000, 3)} mm`)}
+${ul(['Design each loop <b>as if it were alone</b>: a computed-torque motion law and the force law of step 1.', 'P throws away whatever the motion loop asks that would load the wall; I − P throws away whatever the force loop asks that would move the hand.', 'Because P is built with Λ, the wrench that survives does exactly what that loop wanted, no more.', 'Real systems must also <b>estimate</b> the constraint (where is the wall, which way is n?) — next step shows what errors there do.'])}`);
+    const c = CMP || [];
+    out.push(() => `${P_('Same task, three ways to combine the two loops. <b>Force feedback starts OFF</b> here so you see each leak raw; the hand slides faster (4 rad/s). Read the table and the overlaid plots:')}
+${tbl(['combination', 'force RMS error (N)', 'force range (N)', 'motion RMS (mm)'], c.map((r, i) => [MODES[i], f(r.fErr, 3), f(r.fMin, 1) + ' … ' + f(r.fMax, 1), f(r.eRms * 1000, 3)]))}
+${ul(['<b>Defaults</b>: P holds exactly f_d. <b>Naive S</b> (keep the t-part of F_m, the n-part of F_f) ripples by several newtons: to accelerate along t without pressing, the motion wrench needs Λt, which has a component along n (step 4). S cuts that component off, so every tangential acceleration also pushes or pulls on the wall. No projection is fine here — the motion loop asks only for motion along t.',
+ '<b>Motion target inside the wall</b> (10 mm): the motion loop sees a constant error along n and asks for acceleration into the wall. With no projection that becomes an extra push (≈ +2.6 N); P and S drop it. All three get the same extra sliding error along t: a push into a rigid wall makes the hand slide (Λ couples n and t). Hence the book’s rule: the desired motion must satisfy the constraint, A ẋ_d = 0 — in practice compute the motion error only along the free directions.',
+ '<b>Force direction error δ = 20°</b>: the force loop’s wrench gets a component along t. With no projection it shoves the hand along the wall (motion error ≈ 0.14 → 7.7 mm). P and S keep only the part that presses; the force magnitude is then a little off, which the force integral removes.',
+ 'Now turn force feedback ON: the integral removes the constant force leaks (offset, δ) within a fraction of a second and shrinks the ripple of S to about ±0.6 N, but it cannot cancel it — and it does nothing for the ≈ 7 mm motion error that δ causes without projection. P needs no help.'])}`);
+    out.push(() => `${BOX('<b>One-paragraph answer.</b> Constraints A V = 0 split the 6-D twist space into allowed motions (null A) and split the 6-D wrench space into constraint wrenches (range Aᵀ). Allowed twists and constraint wrenches are reciprocal: their power is zero. Hybrid control commands motion in null A and force in range Aᵀ. P = I − Aᵀ(AΛ⁻¹Aᵀ)⁻¹AΛ⁻¹ is a projection on <b>wrenches</b>: it keeps the part that causes motion (and no constraint force) and discards the part along Aᵀ; I − P does the opposite. It uses Λ because whether a wrench “causes motion only” depends on the hand’s inertia.')}
+${tbl(['', 'motion control', 'force control', 'hybrid'], [
+  ['goal', 'x(t) follows x_d(t)', 'push F_d on the environment', 'motion in 6 − k directions, force in k'],
+  ['law', 'F = Λ̃(ẍ_d + K_pe + K_dė) + η̃', 'F = F_d + K_fpF_e + K_fi∫F_e (+ g̃ in τ)', 'F = P(motion law) + (I − P)(force law) + η̃'],
+  ['to joints', 'τ = JᵀF', 'τ = g̃ + JᵀF', 'τ = JᵀF'],
+  ['D term?', 'yes (inertia)', 'no (no dynamics, noisy sensor)', 'motion yes, force no'],
+])}
+${P_('<b>Python for your own arm</b> (Modern Robotics library names; Λ from the mass matrix):')}
+${E(`import numpy as np
+def hybrid_tau(J, M, h, Jdot_qd, A, x, xd, x_d, xd_d, xdd_d, f_meas, f_d, eI, dt,
+               Kp=400., Kd=40., Kfp=0.3, Kfi=20.):
+    Mi   = np.linalg.inv(M)
+    Lam  = np.linalg.inv(J @ Mi @ J.T)                  # task-space mass
+    eta  = Lam @ (J @ Mi @ h - Jdot_qd)                 # Coriolis + gravity at the hand
+    Li   = np.linalg.inv(Lam)
+    P    = np.eye(len(Lam)) - A.T @ np.linalg.inv(A @ Li @ A.T) @ A @ Li
+    Fm   = Lam @ (xdd_d + Kp*(x_d - x) + Kd*(xd_d - xd))  # motion loop
+    fe   = f_d - f_meas;  eI = eI + fe*dt                  # k-vector of force errors
+    Ff   = A.T @ (f_d + Kfp*fe + Kfi*eI)                   # force loop, along the rows of A
+    F    = P @ Fm + (np.eye(len(Lam)) - P) @ Ff + eta
+    return J.T @ F, eI`)}`);
+    return out[St]();
+  },
+  stats() { const R = RUN; if (!R) return ''; return SL.st <= 1 ? `<span><b>force err</b>${f(R.fErr, 2)} N</span>` : `<span><b>force err</b>${f(R.fErr, 2)} N</span><span><b>motion err</b>${f(R.eRms * 1000, 2)} mm</span>`; },
+});
+</script>
+</body></html>

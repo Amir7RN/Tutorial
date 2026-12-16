@@ -1,0 +1,262 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Motion control: one error, three places to put the command</title>
+<link rel="stylesheet" href="steplab.css">
+<script src="steplab.js"></script>
+<style>
+table.d{border-collapse:collapse;font-size:.82rem;margin:4px 0 9px;width:100%}
+table.d td,table.d th{border-bottom:1px solid var(--line);padding:3px 6px;text-align:left;vertical-align:top}
+table.d th{color:var(--muted)}
+.box{border-left:3px solid var(--a);padding:2px 0 2px 9px;margin:4px 0 9px}
+.warn{border-left:3px solid var(--b);padding:2px 0 2px 9px;margin:4px 0 9px}
+.steps{gap:2px}.step{padding:2px 8px}.step b{font-size:.82rem}.step .t{font-size:.82rem}
+</style>
+</head><body>
+<script>
+/* One revolute joint in gravity (Modern Robotics 11.3-11.4):
+     M θ̈ + m g r cos θ + b θ̇ = τ,   M = 0.5 kg·m², m g r = 4.905 N·m, b = 0.1 N·m·s/rad.
+   Velocity-input laws drive an ideal velocity loop θ̇ = u; torque-input laws drive the
+   dynamics above. Each run is integrated (semi-implicit Euler, 1 ms) for 5 s.           */
+const f = SL.f, E = SL.eq, ul = SL.ul;
+const P_ = s => `<p>${s}</p>`, BOX = s => `<div class="box">${s}</div>`, WARN = s => `<div class="warn">${s}</div>`;
+const tbl = (head, rows) => `<table class="d"><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;
+const M = 0.5, MGR = 1 * 9.81 * 0.5, B = 0.1, TEND = 5, H = 0.001;
+const LAWS = ['velocity · feedforward only', 'velocity · P', 'velocity · PI', 'velocity · feedforward + PI',
+  'torque · PD', 'torque · PID', 'torque · PD + gravity model', 'torque · model feedforward only', 'torque · computed torque'];
+const REFS = ['set-point θ_d = 0', 'ramp θ̇_d = 0.5 rad/s', 'sine θ_d = 0.6 sin 2t'];
+const isVel = l => l <= 3;
+const ref = (k, t) => k === 0 ? [0, 0, 0] : k === 1 ? [-1 + .5 * t, .5, 0] : [.6 * Math.sin(2 * t), 1.2 * Math.cos(2 * t), -2.4 * Math.sin(2 * t)];
+const start = k => k === 0 ? -Math.PI / 2 : k === 1 ? -1.3 : -.3;
+
+/* ---------- one run ---------- */
+function run(law, rk, p) {
+  const G = p.grav ? 1 : 0, eps = p.me / 100, Mh = (1 + eps) * M, MGRh = (1 + eps) * MGR, Bh = (1 + eps) * B;
+  const hM = (th, w) => G * MGRh * Math.cos(th) + Bh * w;            // model h̃(θ, θ̇)
+  const onTraj = rk === 2 && !isVel(law);            // torque laws start on the sine, so only the model error shows
+  let th = onTraj ? 0 : start(rk), w = onTraj ? 1.2 : 0, I = 0, effort = 0, sat = 0;
+  const out = { t: [], th: [], thd: [], e: [], parts: [], u: [] };
+  const N = Math.round(TEND / H);
+  for (let i = 0; i <= N; i++) {
+    const t = i * H, [d, dd, ddd] = ref(rk, t), e = d - th, ed = dd - w;
+    let parts;                                     // named contributions to the command u
+    if (law === 0) parts = { ff: dd };
+    else if (law === 1) parts = { P: p.Kp * e };
+    else if (law === 2) parts = { P: p.Kp * e, I: p.Ki * I };
+    else if (law === 3) parts = { ff: dd, P: p.Kp * e, I: p.Ki * I };
+    else if (law === 4) parts = { P: p.Kp * e, D: p.Kd * ed };
+    else if (law === 5) parts = { P: p.Kp * e, I: p.Ki * I, D: p.Kd * ed };
+    else if (law === 6) parts = { P: p.Kp * e, D: p.Kd * ed, g: G * MGRh * Math.cos(th) };
+    else if (law === 7) parts = { ff: Mh * ddd + hM(d, dd) };
+    else parts = { ff: Mh * ddd, P: Mh * p.Kp * e, I: Mh * p.Ki * I, D: Mh * p.Kd * ed, h: hM(th, w) };
+    const u = Object.values(parts).reduce((a, b) => a + b, 0);
+    if (i % 10 === 0) { out.t.push(t); out.th.push(th); out.thd.push(d); out.e.push(e); out.parts.push(parts); out.u.push(u); }
+    if (isVel(law)) { w = u; th += H * w; }
+    else { effort += u * u * H; const a = (u - G * MGR * Math.cos(th) - B * w) / M; w += H * a; th += H * w; }
+    I += H * e;
+    if (!isFinite(th) || Math.abs(th) > 1e3) { sat = 1; break; }
+  }
+  const n = out.e.length, late = out.e.slice(Math.floor(n * .7));
+  out.eEnd = out.e[n - 1]; out.eRms = Math.sqrt(late.reduce((a, x) => a + x * x, 0) / late.length);
+  out.eMax = Math.max(...out.e.slice(Math.floor(n * .2)).map(Math.abs));
+  out.effort = effort; out.blew = sat; return out;
+}
+
+/* ---------- characteristic polynomial of the (linearised, gravity-free) error dynamics ---------- */
+function charPoly(law, p) {
+  switch (law) {
+    case 0: return [1, 0];                         // ė = 0
+    case 1: return [1, p.Kp];
+    case 2: case 3: return [1, p.Kp, p.Ki];
+    case 4: case 6: return [M, B + p.Kd, p.Kp];
+    case 5: return [M, B + p.Kd, p.Kp, p.Ki];
+    case 7: return [M, B, 0];
+    default: return p.Ki > 0 ? [1, p.Kd, p.Kp, p.Ki] : [1, p.Kd, p.Kp];
+  }
+}
+function roots(c) {                                // Durand–Kerner, complex as [re, im]
+  const n = c.length - 1, a = c.map(x => x / c[0]); if (n === 0) return [];
+  let z = Array.from({ length: n }, (_, k) => [Math.cos(2.4 * k + .4) * 1.3, Math.sin(2.4 * k + .4) * 1.3]);
+  const mul = (x, y) => [x[0] * y[0] - x[1] * y[1], x[0] * y[1] + x[1] * y[0]];
+  const div = (x, y) => { const d = y[0] * y[0] + y[1] * y[1] || 1e-300; return [(x[0] * y[0] + x[1] * y[1]) / d, (x[1] * y[0] - x[0] * y[1]) / d]; };
+  const ev = x => a.reduce((s, ak) => { const m = mul(s, x); return [m[0] + ak, m[1]]; }, [0, 0]);
+  const scale = Math.max(1, ...a.map(Math.abs)); z = z.map(v => [v[0] * scale, v[1] * scale]);
+  for (let it = 0; it < 400; it++) z = z.map((zi, i) => { let d = [1, 0]; z.forEach((zj, j) => { if (j !== i) d = mul(d, [zi[0] - zj[0], zi[1] - zj[1]]); });
+    const q = div(ev(zi), d); return [zi[0] - q[0], zi[1] - q[1]]; });
+  return z.map(v => [Math.abs(v[0]) < 1e-9 ? 0 : v[0], Math.abs(v[1]) < 1e-7 ? 0 : v[1]]);
+}
+const polyStr = c => { const n = c.length - 1, v = ['s³', 's²', 's', ''];
+  return c.map((x, i) => (i ? (x < 0 ? ' − ' : ' + ') : '') + (Math.abs(x) === 1 && n - i > 0 ? '' : f(Math.abs(x), 2)) + v[3 - (n - i)]).join('') + ' = 0'; };
+
+/* ---------- cache ---------- */
+let RUN = null, CMP = null, KEY = '';
+const params = () => ({ Kp: SL.v.Kp / 10, Ki: SL.v.Ki / 10, Kd: SL.v.Kd / 10, me: SL.v.me, grav: GRAV });
+const PID_STEP6 = { Kp: 20, Ki: 40, Kd: 6 };      // the PID tuned in step 6 (torque units), for the comparison
+let GRAV = true, CUR = 1;                           // cursor in [0,1] along the run (Play animates it)
+const update = () => { const k = JSON.stringify([SL.v, GRAV]); if (k === KEY) return; KEY = k;
+  const p = params(); RUN = run(SL.v.law, SL.v.ref, p);
+  CMP = SL.st === 8 ? [5, 7, 8].map(l => ({ l, r: run(l, SL.v.ref, l === 5 ? Object.assign({}, p, PID_STEP6) : p) })) : null; };
+const unit = law => isVel(law) ? { Kp: '1/s', Ki: '1/s²', Kd: '—' } : law === 8 ? { Kp: '1/s²', Ki: '1/s³', Kd: '1/s' } : { Kp: 'N·m/rad', Ki: 'N·m/(rad·s)', Kd: 'N·m·s/rad' };
+
+SL.app({
+  title: 'Motion control: one error, three places to put the command',
+  sub: 'A single joint in gravity (Modern Robotics 11.3–11.4). Motion control always means one thing: make θ(t) follow θ_d(t). What changes between the laws is not the goal but the input the hardware accepts — a velocity, or a torque (possibly built from a desired acceleration and a model). Change the law, the reference and the gains; the plots, the roots of the error dynamics and the term-by-term command update live. Play replays the 5 s run.',
+  view: '2d',
+  legend: [['--grey', 'desired θ_d'], ['--a', 'actual θ'], ['--b', 'feedforward'], ['--c', 'P term'], ['--d', 'I term'], ['--e', 'D term'], ['--f', 'model h̃ / ĝ']],
+  controls: [
+    { id: 'law', label: 'control law', min: 0, max: 8, value: 3, fmt: x => LAWS[x] },
+    { id: 'ref', label: 'reference', min: 0, max: 2, value: 1, fmt: x => REFS[x] },
+    { id: 'Kp', label: 'K_p', min: 0, max: 1000, value: 40, fmt: x => f(x / 10, 1) + ' ' + unit(SL.v.law ?? 3).Kp },
+    { id: 'Ki', label: 'K_i', min: 0, max: 3000, value: 40, fmt: x => f(x / 10, 1) + ' ' + unit(SL.v.law ?? 3).Ki },
+    { id: 'Kd', label: 'K_d', min: 0, max: 400, value: 0, fmt: x => f(x / 10, 1) + ' ' + unit(SL.v.law ?? 3).Kd },
+    { id: 'me', label: 'model error (M̃, h̃)', min: -50, max: 50, value: 0, fmt: x => (x > 0 ? '+' : '') + x + ' %' },
+  ],
+  onControl(id) { SL.stopPlay && SL.stopPlay(); CUR = 1; if (id === 'law') ['Kp', 'Ki', 'Kd'].forEach(k => SL.setControl(k, SL.v[k])); },
+  buttons: [{ label: 'Gravity on', toggle: true, pressed: true, onclick: e => { GRAV = !GRAV; e.setAttribute('aria-pressed', GRAV); e.textContent = GRAV ? 'Gravity on' : 'Gravity off'; CUR = 1; SL.redraw(); } }],
+  onStep(i) { SL.stopPlay && SL.stopPlay(); CUR = 1;
+    //            law ref  Kp   Ki   Kd  me
+    const pre = [[3, 1, 40, 40, 0, 0], [0, 1, 20, 0, 0, 0], [1, 1, 20, 0, 0, 0], [2, 1, 40, 40, 0, 0], [3, 2, 40, 40, 0, 0],
+      [4, 0, 200, 0, 60, 0], [5, 0, 200, 400, 60, 0], [6, 0, 200, 0, 60, 0], [8, 2, 250, 0, 100, 20], [8, 2, 250, 0, 100, 0]][i];
+    ['law', 'ref', 'Kp', 'Ki', 'Kd', 'me'].forEach((k, j) => SL.setControl(k, pre[j]));
+    if (i === 5 || i === 6 || i === 7) { GRAV = true; } KEY = ''; },
+  play: { tick(dt) { CUR = Math.min(1, CUR + dt / TEND); if (CUR >= 1) SL.stopPlay(); } },
+  reset() { CUR = 0; },
+  steps: [
+    ['The goal never changes: follow θ_d(t)', 'Motion control = make the joint angle follow a desired trajectory. The error is always the position error θ_e = θ_d − θ. What changes is what your command u is: a velocity, or a torque.'],
+    ['Velocity input, no feedback', 'Trust the joint’s own velocity loop and send θ̇ = θ̇_d. Any starting error stays forever: nothing looks at θ.'],
+    ['Velocity input, P control', 'θ̇ = K_p θ_e. Set-point: error dies like e^(−K_p t). Moving target: the joint lags by c / K_p — P needs an error to produce a velocity.'],
+    ['Velocity input, PI control', 'Add K_i ∫θ_e: the integral keeps commanding speed even when the error is zero. Error dynamics become 2nd order: s² + K_p s + K_i.'],
+    ['Velocity input, feedforward + PI', 'θ̇ = θ̇_d + K_p θ_e + K_i ∫θ_e. Don’t wait for error to move: send the planned speed, let PI correct what is left. The book’s preferred velocity law.'],
+    ['Torque input, PD', 'Now the command is a torque and the arm has mass, friction, gravity. PD makes a virtual spring K_p and damper K_d. Gravity on: the arm sags by m g r cos θ / K_p.'],
+    ['Torque input, PID', 'The integral builds the torque that holds the weight, so the sag goes to zero. Error dynamics: 3rd order. K_i too large → unstable.'],
+    ['Torque input, PD + gravity model', 'Instead of integrating to find the gravity torque, compute it: τ = K_p θ_e + K_d θ̇_e + ĝ(θ). Cheap, no integrator, exact if ĝ is right.'],
+    ['Torque input, computed torque', 'τ = M̃(θ̈_d + K_p θ_e + K_i∫θ_e + K_d θ̇_e) + h̃. The model turns a desired acceleration into torque. Compared with PID and with model feedforward alone.'],
+    ['Why it is the same formula everywhere', 'The PID block always maps position error to a correction. Where that correction enters (velocity, acceleration, torque) sets the order of the error dynamics and the units of the gains. Task space: the same, with X_e = log(X⁻¹X_d).'],
+  ],
+  draw(Pl) {
+    update(); const St = SL.st, law = SL.v.law, R = RUN, n = R.t.length, k = Math.min(n - 1, Math.floor(CUR * (n - 1)));
+    /* the joint */
+    const A = Pl.panel(0, 0, .34, .55, [-1.25, 1.25, -1.25, 1.25]); A.frame(isVel(law) ? 'velocity-controlled joint' : 'torque-controlled joint');
+    const th = R.th[k], thd = R.thd[k], tip = a => [Math.cos(a), Math.sin(a)];
+    A.line([-1.2, 0], [1.2, 0], '--line', 1); A.line([0, -1.2], [0, 1.2], '--line', 1);
+    A.line([0, 0], tip(thd), '--grey', 6, [6, 5]); A.line([0, 0], tip(th), '--link', 7);
+    A.dot([0, 0], 8, '--d', true); A.dot(tip(th), 6, '--ink');
+    if (GRAV && !isVel(law)) A.arrow([.5 * Math.cos(th), .5 * Math.sin(th)], [0, -.35], '--bad', 2, 'mg');
+    A.arc([0, 0], 34, th, thd, '--b', 2, true, 'θ_e');
+    A.text([-1.2, -1.12], `t = ${f(R.t[k], 2)} s   θ = ${f(th * 180 / Math.PI, 1)}°   θ_d = ${f(thd * 180 / Math.PI, 1)}°`, '--muted', 0, 0, { size: 12 });
+    /* roots */
+    const p = params(), cp = charPoly(law, p), rr = roots(cp), sc = Math.max(2, ...rr.map(r => Math.max(Math.abs(r[0]), Math.abs(r[1])))) * 1.25;
+    const Rp = Pl.panel(.35, 0, .3, .55, [-sc, sc * .35, -sc * .7, sc * .7]); Rp.frame('roots of the error dynamics (s-plane)');
+    Rp.clip(() => { Rp.poly([[0, -sc], [sc, -sc], [sc, sc], [0, sc]], null, 1, null, '--bad', true); Rp.line([-sc, 0], [sc, 0], '--grey', 1); Rp.line([0, -sc], [0, sc], '--grey', 1);
+      rr.forEach(r => { Rp.dot(r, 6, r[0] > 1e-9 ? '--bad' : r[0] > -1e-9 ? '--b' : '--a'); }); });
+    Rp.label(Rp.x + 8, Rp.y + Rp.h - 26, polyStr(cp), '--ink', { mono: true, size: 11 });
+    Rp.label(Rp.x + Rp.w - 8, Rp.y + 32, 'unstable', '--bad', { align: 'right', size: 11 });
+    /* readout */
+    const T = Pl.panel(.66, 0, .34, .55, [0, 1, 0, 1], false); T.frame('live');
+    const deg = x => f(x * 180 / Math.PI, 2) + '°';
+    const lines = [[LAWS[law], '--ink'], [REFS[SL.v.ref] + (GRAV ? ', gravity' : ', no gravity'), '--muted'],
+      [`θ_e at 5 s = ${deg(R.eEnd)}`, Math.abs(R.eEnd) < 1e-3 ? '--c' : '--b'], [`RMS θ_e (last 30%) = ${deg(R.eRms)}`, '--a'],
+      [isVel(law) ? 'command = joint velocity (rad/s)' : `effort ∫τ²dt = ${f(R.effort, 1)} N²m²s`, '--muted'],
+      [rr.some(r => r[0] > 1e-9) || R.blew ? 'UNSTABLE' : rr.some(r => Math.abs(r[0]) < 1e-9) ? 'a root at 0: no recovery' : 'stable', rr.some(r => r[0] > 1e-9) || R.blew ? '--bad' : '--c']];
+    if (CMP) CMP.forEach(c => lines.push([`${LAWS[c.l].replace('torque · ', '')}: RMS ${deg(c.r.eRms)}, ∫τ² ${f(c.r.effort, 0)}`, c.l === 8 ? '--c' : c.l === 7 ? '--b' : '--d']));
+    lines.forEach(([s, c], i) => T.label(T.x + 10, T.y + 38 + i * 21, s, c, { mono: true, size: 11.5 }));
+    /* angle vs time */
+    const lo = Math.min(...R.th, ...R.thd) - .1, hi = Math.max(...R.th, ...R.thd) + .1;
+    const ser = [{ pts: R.t.map((t, i) => [t, R.thd[i]]), cl: '--grey', dash: [5, 4], label: 'θ_d' }, { pts: R.t.slice(0, k + 1).map((t, i) => [t, R.th[i]]), cl: '--a', label: 'θ' }];
+    if (CMP) CMP.forEach(c => { if (c.l !== law) ser.push({ pts: c.r.t.map((t, i) => [t, c.r.th[i]]), cl: c.l === 7 ? '--b' : '--d', w: 1.2, label: c.l === 7 ? 'model FF only' : c.l === 5 ? 'PID' : 'CTC' }); });
+    Pl.panel(0, .57, .5, .43, [0, TEND, Math.max(lo, -4), Math.min(hi, 4)], false).series(ser, { title: 'joint angle (rad) vs time (s)' });
+    /* command parts */
+    const keys = [['ff', '--b'], ['P', '--c'], ['I', '--d'], ['D', '--e'], ['g', '--f'], ['h', '--f']].filter(([kk]) => kk in R.parts[0]);
+    let mx = 1e-3; R.parts.forEach(pp => keys.forEach(([kk]) => mx = Math.max(mx, Math.abs(pp[kk])))); R.u.forEach(u => mx = Math.max(mx, Math.abs(u)));
+    mx = Math.min(mx * 1.1, isVel(law) ? 6 : 120);
+    const ps = keys.map(([kk, cl]) => ({ pts: R.t.slice(0, k + 1).map((t, i) => [t, R.parts[i][kk]]), cl, label: kk === 'ff' ? 'feedforward' : kk === 'g' ? 'ĝ(θ)' : kk === 'h' ? 'h̃(θ,θ̇)' : kk + ' term' }));
+    ps.push({ pts: R.t.slice(0, k + 1).map((t, i) => [t, R.u[i]]), cl: '--ink', w: 1.2, label: 'total' });
+    Pl.panel(.51, .57, .49, .43, [0, TEND, -mx, mx], false).series(ps, { title: isVel(law) ? 'commanded velocity u = θ̇, term by term' : 'commanded torque τ, term by term', yl: isVel(law) ? 'rad/s' : 'N·m' });
+  },
+  math(St) {
+    update(); const p = params(), R = RUN, law = SL.v.law, cp = charPoly(law, p), rr = roots(cp), deg = x => f(x * 180 / Math.PI, 2) + '°';
+    const rs = rr.map(r => f(r[0], 2) + (r[1] ? (r[1] > 0 ? ' + ' : ' − ') + f(Math.abs(r[1]), 2) + 'j' : '')).join(',  ');
+    const out = [];
+    out.push(`${P_('<b>What is motion control?</b> You are given a desired trajectory θ_d(t) (chapter 9). The job: make the real θ(t) follow it, starting from wherever the joint is, despite friction, gravity and model errors. Position, velocity and acceleration are <b>not three different goals</b>: θ̇_d and θ̈_d are just the derivatives of the one goal θ_d(t).')}
+${P_('<b>The error is always the position error</b> (and its derivative and integral):')}
+${E(`θ_e = θ_d − θ        θ̇_e = θ̇_d − θ̇        ∫θ_e dt
+now: θ_e = ${deg(R.e[R.e.length - 1])}`)}
+${P_('<b>What changes is what the hardware lets you command.</b> The same “K_p θ_e + K_i ∫θ_e + K_d θ̇_e” block appears in every law, but its output is fed into a different place:')}
+${tbl(['hardware accepts', 'your command u is', 'integrators between u and θ', 'law (book)'], [
+  ['a velocity (servo drive in velocity mode, wheels)', 'θ̇', '1', 'θ̇ = θ̇_d + K_pθ_e + K_i∫θ_e'],
+  ['a torque, and you have a model', 'an acceleration θ̈, turned into τ by M̃', '2', 'τ = M̃(θ̈_d + K_pθ_e + K_i∫θ_e + K_dθ̇_e) + h̃'],
+  ['a torque, no model', 'τ directly', '2 (through M, b, g)', 'τ = K_pθ_e + K_i∫θ_e + K_dθ̇_e'],
+])}
+${BOX('Rule of thumb: count integrators. A velocity command reaches θ through one; a torque through two (τ → θ̈ → θ̇ → θ). That is why the velocity law needs no D term (its error dynamics are already 1st order) and the torque law does (without damping a spring just oscillates).')}
+${P_('This step runs the velocity law with feedforward + PI on a ramp. Press Play; then walk the steps.')}`);
+    out.push(`${P_('<b>Open loop (feedforward)</b>: you know θ̇_d(t), so command exactly that. No sensor is read.')}
+${E(`θ̇ = θ̇_d   ⇒   θ̇_e = θ̇_d − θ̇ = 0   ⇒   θ_e(t) = θ_e(0) forever
+θ_e(0) = ${deg(R.e[0])},  θ_e(5 s) = ${deg(R.eEnd)}`)}
+${P_('Error dynamics ė = 0: one root at s = 0. Nothing pulls the error back. Any disturbance or starting error stays. Every real controller closes the loop with feedback.')}`);
+    out.push(`${P_('<b>P control</b> (velocity input): the joint speed is proportional to how far it is from where it should be.')}
+${E(`θ̇ = K_p θ_e,   K_p = ${f(p.Kp, 1)} 1/s
+set-point (θ̇_d = 0):  θ̇_e = −θ̇ = −K_p θ_e  ⇒  θ_e(t) = θ_e(0) e^(−K_p t),  time constant 1/K_p = ${f(1 / Math.max(p.Kp, 1e-9), 2)} s
+ramp (θ̇_d = c):       θ̇_e = c − K_p θ_e   ⇒  θ_e → c / K_p = ${deg(.5 / Math.max(p.Kp, 1e-9))}   (sim: ${deg(R.eEnd)})`)}
+${ul(['Root at s = −K_p: larger K_p, faster.', 'The lag on a moving target: to move at speed c the P law needs θ_e = c/K_p. <b>P needs an error to produce a command.</b>', 'Why not K_p huge? Noise and small errors become large velocities (vibration), and the joint hits its velocity limit — then the linear analysis is wrong.', 'Switch reference to set-point: the error goes to zero.'])}`);
+    const crit = p.Kp * p.Kp / 4;
+    out.push(`${P_('<b>PI control</b>: add the integral of the error. Once the joint has lagged for a while, ∫θ_e is non-zero and keeps commanding speed even when θ_e itself is zero.')}
+${E(`θ̇ = K_p θ_e + K_i ∫θ_e
+θ̇_e = c − K_p θ_e − K_i ∫θ_e        differentiate (c constant):
+θ̈_e + K_p θ̇_e + K_i θ_e = 0
+${polyStr(cp)}    roots: ${rs}
+ζ = K_p / (2√K_i) = ${f(p.Kp / (2 * Math.sqrt(Math.max(p.Ki, 1e-9))), 2)},  ω_n = √K_i = ${f(Math.sqrt(p.Ki), 2)} rad/s
+critical damping at K_i = K_p²/4 = ${f(crit, 2)}`)}
+${ul(['Mass–spring–damper analogy: K_i is the spring, K_p the damper.', 'Root locus: raise K_i from 0 — two real roots meet at −K_p/2 (critically damped, fastest without overshoot), then split vertically (overshoot, same settling time).', 'PI removes steady error for set-points <b>and</b> constant-velocity ramps (sim: ' + deg(R.eEnd) + '). It cannot remove it for every trajectory, but tracks most practical ones well.'])}`);
+    out.push(`${P_('<b>Feedforward + PI</b>: the trajectory is known, so send its velocity right away and use PI only for what is left.')}
+${E(`θ̇ = θ̇_d + K_p θ_e + K_i ∫θ_e
+⇒ θ̇_e = −K_p θ_e − K_i ∫θ_e      (θ̇_d cancels!)
+error dynamics: ${polyStr(cp)}  — for <b>any</b> θ_d(t)
+RMS θ_e (last 30 %) = ${deg(R.eRms)}`)}
+${P_('Compare with step 3 on this sine: set the law slider to “velocity · PI” — without feedforward the PI must build an error before it moves. With feedforward the error dynamics no longer see the trajectory at all.')}
+${BOX('<b>Many joints:</b> the same law per joint, with θ, θ_d, θ_e vectors and K_p = k_p I, K_i = k_i I.<br><b>Task space (velocity inputs):</b> θ_e → X_e = log(X⁻¹X_d)^∨ (a twist), θ̇_d → [Ad_{X⁻¹X_d}]V_d, then θ̇ = J_b†V_b. Derivation on the recap card “task-space control, derived once”.')}`);
+    const zeta = (B + p.Kd) / (2 * Math.sqrt(Math.max(p.Kp, 1e-9) * M)); let sag = 0; for (let i = 0; i < 60; i++) sag = MGR * Math.cos(-sag) / Math.max(p.Kp, 1e-9);
+    out.push(`${P_('<b>Torque input.</b> Now u is a torque and the joint obeys its dynamics:')}
+${E(`M θ̈ + m g r cos θ + b θ̇ = τ,   M = ${M}, m g r = ${f(MGR, 3)} N·m, b = ${B}
+PD:   τ = K_p θ_e + K_d θ̇_e,   K_p = ${f(p.Kp, 1)}, K_d = ${f(p.Kd, 1)}`)}
+${P_('No gravity, set-point (θ̇_d = θ̈_d = 0 so θ̇_e = −θ̇, θ̈_e = −θ̈):')}
+${E(`M θ̈_e + (b + K_d) θ̇_e + K_p θ_e = 0
+ζ = (b + K_d) / (2√(K_p M)) = ${f(zeta, 2)},   ω_n = √(K_p / M) = ${f(Math.sqrt(p.Kp / M), 2)} rad/s
+roots: ${rs}`)}
+${ul(['K_d is a virtual damper: it does the same job as friction b. K_p is a virtual spring.', 'Stable if K_p > 0 and K_d > −b. Pick K_d for ζ ≈ 1, K_p as large as the hardware allows (chattering, noise, discrete-time control, unmodelled flexibility limit it).'])}
+${WARN(`<b>Gravity on</b>: at rest, the spring must hold the weight: K_p θ_e = m g r cos θ. The arm stops short. Solving K_p θ_e = m g r cos(θ_d − θ_e) with θ_d = 0 gives θ_e = ${deg(sag)} (sim: ${deg(R.eEnd)}). Toggle gravity off: zero error. The P term (green) is the torque holding the arm; it exists only because of the error.`)}`);
+    const kib = (B + p.Kd) * p.Kp / M;
+    out.push(`${P_('<b>PID</b>: replace the constant gravity torque near the goal by τ_dist and differentiate the error dynamics once more:')}
+${E(`M θ̈_e + (b + K_d) θ̇_e + K_p θ_e + K_i ∫θ_e = τ_dist
+d/dt:  M θ_e‴ + (b + K_d) θ̈_e + K_p θ̇_e + K_i θ_e = 0
+${polyStr(cp)}    roots: ${rs}
+stable (Routh) if K_d > −b, K_p > 0 and 0 < K_i < (b + K_d) K_p / M = ${f(kib, 1)}`)}
+${ul(['The integrator adds a third root and a state. For 2nd-order PD only practical limits capped the gains; now <b>even the ideal model goes unstable</b> if K_i is too big. Raise K_i past ' + f(kib, 0) + ' and watch.', 'Root locus: a small K_i adds a slow root near 0; as K_i grows the critically damped pair splits and moves right, finally into the right half plane.', 'At steady state P and D go to zero; the I term (violet) alone holds the weight. That is how the error can be zero while torque is not.', 'Practice: K_i small or zero, with the integral capped (anti-windup) — stability first.'])}`);
+    out.push(`${P_('<b>PD + gravity compensation</b>: you can compute the weight torque instead of waiting for an integrator to discover it.')}
+${E(`τ = K_p θ_e + K_d θ̇_e + ĝ(θ),   ĝ(θ) = m̃ g r̃ cos θ
+exact ĝ ⇒  M θ̈_e + (b + K_d) θ̇_e + K_p θ_e = 0 again (set-point), no sag
+sim: θ_e(5 s) = ${deg(R.eEnd)}   (model error ${SL.v.me} %)`)}
+${ul(['Only g(θ) is needed, not M or the Coriolis terms: cheap, and provably globally stable for set-points (Lyapunov, see the interview card).', 'Set model error to +30 %: the leftover 30 % of the weight is again held by K_p θ_e — a small sag returns. Add a small K_i (switch to PID) to remove it.'])}`);
+    const c = CMP || [];
+    out.push(`${P_('<b>Computed torque</b>: use the whole model. Choose the acceleration you want — feedforward plus a PID correction — and let the model turn it into torque.')}
+${E(`τ = M̃ (θ̈_d + K_p θ_e + K_i ∫θ_e + K_d θ̇_e) + h̃(θ, θ̇)
+M̃ = M, h̃ = h  ⇒  θ̈ = θ̈_d + K_p θ_e + K_i ∫θ_e + K_d θ̇_e
+θ̈_e = θ̈_d − θ̈  ⇒  θ̈_e + K_d θ̇_e + K_p θ_e + K_i ∫θ_e = 0
+${polyStr(cp)}   roots: ${rs}`)}
+${ul(['The model <b>cancels</b> M, gravity and friction: the error obeys the same linear equation at every θ and along any trajectory. That is “feedback linearisation”. Gains are now in 1/s², 1/s: you design ω_n, ζ directly.', 'Model feedforward alone (τ = M̃θ̈_d + h̃(θ_d, θ̇_d)) has no way to recover: with ' + SL.v.me + ' % model error it drifts.', 'PID alone needs error before it pushes.'])}
+${tbl(['law (same sine, same model error)', 'RMS θ_e', 'effort ∫τ²dt'], c.map(x => [LAWS[x.l].replace('torque · ', ''), deg(x.r.eRms), f(x.r.effort, 1)]))}
+${P_('All three start exactly on the sine, so every bit of error comes from the model. Set model error to 0: computed torque is almost perfect (≈ 0.02°) for about the same effort as PID — the model supplies the torque in advance instead of waiting for an error. Feedforward alone drifts away and never comes back, even with a tiny model error. Set model error to −50 %: computed torque now does <b>worse</b> than the PID (≈ 19° against 3°): a bad model hurts. Real arms compute M̃ and h̃ with the RNEA at 1 kHz, or fall back to PD + ĝ when that is too slow.')}`);
+    out.push(`${P_('<b>Why the same PID shape everywhere?</b> Because the error is always a position error, and the question is always “what correction should I add?”. The block K_pθ_e + K_i∫θ_e + K_dθ̇_e is a generic map from error to correction. The <b>physical meaning</b> of its output — and so the units of the gains and the order of the error dynamics — is set by where you inject it:')}
+${tbl(['law', 'PID output is a', 'error dynamics', 'what the gains mean'], [
+  ['velocity: θ̇ = θ̇_d + K_pθ_e + K_i∫θ_e', 'velocity', 'θ̈_e + K_pθ̇_e + K_iθ_e = 0 (2nd)', 'K_p damper, K_i spring'],
+  ['torque PD/PID: τ = K_pθ_e + K_i∫θ_e + K_dθ̇_e', 'torque', 'Mθ_e‴ + (b+K_d)θ̈_e + K_pθ̇_e + K_iθ_e = τ_dist′ (3rd, posture-dependent M)', 'K_p spring, K_d damper, K_i holds the weight'],
+  ['computed torque: τ = M̃(θ̈_d + PID) + h̃', 'acceleration', 'θ_e‴ + K_dθ̈_e + K_pθ̇_e + K_iθ_e = 0 (3rd, same everywhere)', 'you choose ω_n and ζ directly'],
+])}
+${P_('<b>The task-space versions are the same three laws</b> with θ_e replaced by the twist X_e = log(X⁻¹X_d)^∨ that takes the hand to its goal in unit time, and the joint command recovered at the end:')}
+${E(`velocity input:  V_b = [Ad_{X⁻¹X_d}] V_d + K_p X_e + K_i ∫X_e,          θ̇ = J_b† V_b
+torque input:    F_b = Λ̃ (d/dt V_d + K_p X_e + K_i ∫X_e + K_d V_e) + η̃,   τ = J_bᵀ F_b`)}
+${P_('Each line is derived step by step on the recap card “task-space control, derived once” on the task-space page.')}`);
+    return out[St];
+  },
+  stats() { const R = RUN; if (!R) return ''; return `<span><b>θ_e(5 s)</b>${f(R.eEnd * 180 / Math.PI, 2)}°</span><span><b>RMS</b>${f(R.eRms * 180 / Math.PI, 2)}°</span><span><b>effort</b>${isVel(SL.v.law) ? '—' : f(R.effort, 1)}</span>`; },
+});
+</script>
+</body></html>

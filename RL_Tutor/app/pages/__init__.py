@@ -225,6 +225,7 @@ from .robo_dyn import (
 )
 from .robo_ctrl import (
     ForceControlPage,
+    HybridControlPage,
     GraspingPage,
     InterviewDrillPage,
     MobileRobotPage,
@@ -529,3 +530,5 @@ from .explorer_labs import ForwardKinematicsExplainedPage, TaskSpaceExplainedPag
 for _lab, _after in ((ForwardKinematicsExplainedPage, PoEPage), (TaskSpaceExplainedPage, TaskDynamicsPage)):
     _lab.NUM = 0
     PAGE_CLASSES.insert(PAGE_CLASSES.index(_after) + 1, _lab)
+HybridControlPage.NUM = 0
+PAGE_CLASSES.insert(PAGE_CLASSES.index(ForceControlPage) + 1, HybridControlPage)

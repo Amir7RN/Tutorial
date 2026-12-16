@@ -122,6 +122,8 @@ STEP_LABS = {
     "TaskDynamicsPage": ("task_dynamics.html", "the mass the hand feels: Λ, μ and p"),
     "TaskSpaceExplainedPage": ("task_space_explained.html", "task space: kinematics and dynamics, every line"),
     "ConstrainedDynamicsPage": ("constrained.html", "a hand on a wall: the multiplier is the contact force"),
+    # control
+    "HybridControlPage": ("hybrid_explained.html", "force control, then hybrid: how P splits a wrench"),
 }
 
 

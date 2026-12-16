@@ -8,6 +8,7 @@ Modern Robotics playlists 8-12 (chapters 9-13), and an interview drill.
     motion control      PD + gravity vs computed torque, with model error
     task-space control  operational space + null-space posture torque
     force control       hybrid motion/force and task-space impedance
+    hybrid control      unnumbered: how P splits a wrench (lab explorer)
     grasping            friction cones, form and force closure
     wheeled robots      nonholonomic unicycle, look-ahead tracking
     interview drill     the questions, answered in two sentences each
@@ -25,6 +26,7 @@ from PySide6.QtWidgets import QCheckBox, QComboBox
 from ctrlcore import robodyn as rd
 from ctrlcore import robokin as rk
 from . import robo_ctrl_ch9 as ch9
+from . import robo_ctrl_ch11 as ch11
 from ..widgets.step_lab import StepLab
 from .. import theme
 from ..widgets import Card, MplCanvas, Stat, body, callout, math_label, stat_row
@@ -463,6 +465,10 @@ class MotionControlPage(Page):
             "cancel all the dynamics, so every joint behaves like an ideal "
             "spring–damper you design — excellent tracking, but only as good "
             "as the model."))
+        self.add(ch11.motion_questions_card())
+        self.add(StepLab("motion_control_explained.html",
+                         "one error, three places to put the command: velocity, acceleration, torque",
+                         height=960, prefix="Lab explorer · "))
 
         c = Card("the laws")
         c.add(math_label(r"\mathrm{PD+g:}\ \tau=K_pe+K_d\dot e+\hat g(q)\qquad"
@@ -603,6 +609,7 @@ class OperationalSpacePage(Page):
             "the null space (page 130) — but for <i>torques</i> the filter "
             "must use the mass-weighted J̄, not the plain J⁺ of the velocity "
             "page."))
+        self.add(ch11.task_space_recap_card())
 
         o = Card("operational space control (Khatib)")
         o.add(math_label(r"\tau=J^T\left[\Lambda(\ddot x_d+K_d\dot e+K_pe)+\mu+p\right]+"
@@ -740,6 +747,7 @@ class ForceControlPage(Page):
             "wall, motion along it. <b>Impedance control</b> refuses to pick: "
             "it makes the hand behave like a spring–damper, so the force "
             "follows from how far the hand is pushed off its target."))
+        self.add(ch11.force_recap_card())
 
         h = Card("natural and artificial constraints")
         h.add(body(
@@ -885,6 +893,30 @@ class ForceControlPage(Page):
         bx.set_ylabel("m")
         cv.legend(bx, loc="best")
         cv.refresh()
+
+
+class HybridControlPage(Page):
+    TITLE = "Hybrid Motion–Force Control: How P Splits a Wrench"
+    SUBTITLE = ("Motion where the world lets the hand move, force where it blocks it. "
+                "Allowed twists and constraint wrenches are reciprocal (zero power); "
+                "P = I − Aᵀ(AΛ⁻¹Aᵀ)⁻¹AΛ⁻¹ splits any wrench into the part that moves "
+                "the hand and the part that only presses — an oblique projection.")
+    SECTION = SEC_CTRL
+    NOTES = playlist_badge(10)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.add(start_here(
+            "Video 11.6, one page. Wiping a board or opening a door: some directions "
+            "of the hand are free, some are blocked. Control <b>motion</b> in the free "
+            "ones and <b>force</b> in the blocked ones, with two loops you design "
+            "separately. The projection P keeps each loop out of the other's way. The "
+            "lab explorer above builds it on a 2R arm against a wall: pure force control "
+            "first, then the wall, the derivation of P, a wrench you drag to watch P "
+            "split it, the hybrid controller, and what goes wrong with a simpler split."))
+        self.add(ch11.hybrid_questions_card())
+        self.add(ch11.hybrid_derivation_card())
+        self.finish()
 
 
 # ==========================================================================
